@@ -21,6 +21,12 @@ Run the demonstration from the workspace root:
 cargo run -p vulkan_example
 ```
 
+Normal launches create only the persistent demo scene. To also exercise deferred destruction during startup, pass the explicit self-test flag:
+
+```sh
+cargo run -p vulkan_example -- --self-test
+```
+
 ## Requirements
 
 - A Vulkan 1.4 loader and physical-device driver.

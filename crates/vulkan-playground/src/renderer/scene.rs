@@ -19,11 +19,13 @@ use crate::scene::{
 mod material;
 mod mesh;
 mod object;
+mod retirement;
 mod texture;
 
 use material::GpuMaterial;
 use mesh::GpuMesh;
 use object::GpuObject;
+use retirement::Retirements;
 use texture::GpuTexture;
 
 fn vertex_binding_description() -> vk::VertexInputBindingDescription {
@@ -132,6 +134,8 @@ pub(crate) struct GpuScene {
     _vert_module: Arc<ShaderModule>,
     _frag_module: Arc<ShaderModule>,
     in_flight_frames: u32,
+    // Retired objects can reference active dependencies, so they drop first.
+    retirements: Retirements,
     resources: GpuResources,
 }
 
@@ -219,6 +223,7 @@ impl GpuScene {
                 _vert_module: vert_module,
                 _frag_module: frag_module,
                 in_flight_frames,
+                retirements: Retirements::new(in_flight_frames),
                 resources: GpuResources::empty(),
             })
         }
@@ -303,6 +308,89 @@ impl GpuScene {
             .ok_or(RenderError::InvalidObjectId(id))?;
         object.set_transform(transform);
         Ok(())
+    }
+
+    pub(crate) fn destroy_object(&mut self, id: ObjectId) -> Result<()> {
+        let object = self
+            .resources
+            .objects
+            .remove(id)
+            .ok_or(RenderError::InvalidObjectId(id))?;
+        self.retirements.retire_object(object);
+        Ok(())
+    }
+
+    pub(crate) fn destroy_material(&mut self, id: MaterialId) -> Result<()> {
+        if self.resources.materials.get(id).is_none() {
+            return Err(RenderError::InvalidMaterialId(id));
+        }
+        if self.material_is_referenced(id) {
+            return Err(RenderError::MaterialStillReferenced(id));
+        }
+        let material = self
+            .resources
+            .materials
+            .remove(id)
+            .expect("material existence checked");
+        self.retirements.retire_material(material);
+        Ok(())
+    }
+
+    pub(crate) fn destroy_texture(&mut self, id: TextureId) -> Result<()> {
+        if self.resources.textures.get(id).is_none() {
+            return Err(RenderError::InvalidTextureId(id));
+        }
+        if self.texture_is_referenced(id) {
+            return Err(RenderError::TextureStillReferenced(id));
+        }
+        let texture = self
+            .resources
+            .textures
+            .remove(id)
+            .expect("texture existence checked");
+        self.retirements.retire_texture(texture);
+        Ok(())
+    }
+
+    pub(crate) fn destroy_mesh(&mut self, id: MeshId) -> Result<()> {
+        if self.resources.meshes.get(id).is_none() {
+            return Err(RenderError::InvalidMeshId(id));
+        }
+        if self.mesh_is_referenced(id) {
+            return Err(RenderError::MeshStillReferenced(id));
+        }
+        let mesh = self
+            .resources
+            .meshes
+            .remove(id)
+            .expect("mesh existence checked");
+        self.retirements.retire_mesh(mesh);
+        Ok(())
+    }
+
+    fn material_is_referenced(&self, id: MaterialId) -> bool {
+        self.resources
+            .objects
+            .iter()
+            .any(|(_, object)| object.material_id() == id)
+    }
+
+    fn texture_is_referenced(&self, id: TextureId) -> bool {
+        self.resources
+            .materials
+            .iter()
+            .any(|(_, material)| material.texture_id() == id)
+    }
+
+    fn mesh_is_referenced(&self, id: MeshId) -> bool {
+        self.resources
+            .objects
+            .iter()
+            .any(|(_, object)| object.mesh_id() == id)
+    }
+
+    pub(crate) fn reclaim_slot(&mut self, frame_index: usize) {
+        self.retirements.reclaim_slot(frame_index);
     }
 
     pub(crate) fn uniforms(

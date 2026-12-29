@@ -5,8 +5,9 @@ use std::time::Instant;
 use image::ImageReader;
 use nalgebra_glm::{Mat4, Vec3};
 use vulkan_playground::{
-    Camera, MaterialDesc, MeshData, ObjectDesc, ObjectId, Renderer, RendererConfig, SamplerDesc,
-    ShaderSet, ShaderSource, TextureData, TextureFormat, Transform, Vertex,
+    Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, RenderError,
+    Renderer, RendererConfig, SamplerDesc, ShaderSet, ShaderSource, TextureData, TextureFormat,
+    TextureId, Transform, Vertex,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -95,6 +96,80 @@ pub(crate) fn create_objects(
         transform: make_checker_transform(),
     })?;
     Ok(DemoObjects { room, checker })
+}
+
+fn expect_mesh_still_referenced(result: Result<(), RenderError>, expected: MeshId) {
+    match result {
+        Err(RenderError::MeshStillReferenced(actual)) if actual == expected => {}
+        Err(error) => panic!("unexpected mesh destruction error: {error}"),
+        Ok(()) => panic!("mesh destruction unexpectedly succeeded"),
+    }
+}
+
+fn expect_material_still_referenced(result: Result<(), RenderError>, expected: MaterialId) {
+    match result {
+        Err(RenderError::MaterialStillReferenced(actual)) if actual == expected => {}
+        Err(error) => panic!("unexpected material destruction error: {error}"),
+        Ok(()) => panic!("material destruction unexpectedly succeeded"),
+    }
+}
+
+fn expect_texture_still_referenced(result: Result<(), RenderError>, expected: TextureId) {
+    match result {
+        Err(RenderError::TextureStillReferenced(actual)) if actual == expected => {}
+        Err(error) => panic!("unexpected texture destruction error: {error}"),
+        Ok(()) => panic!("texture destruction unexpectedly succeeded"),
+    }
+}
+
+fn render_slots(renderer: &mut Renderer, camera: &Camera, count: u32) -> Result<(), RenderError> {
+    for _ in 0..count {
+        renderer.render(camera)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn run_destruction_cycle(
+    renderer: &mut Renderer,
+    camera: &Camera,
+    frames_in_flight: u32,
+) -> Result<(), RenderError> {
+    let mesh = renderer.create_mesh(temporary_mesh())?;
+    let texture = renderer.create_texture(checker_texture())?;
+    let material = renderer.create_material(MaterialDesc {
+        base_color: texture,
+        sampler: SamplerDesc::default(),
+    })?;
+    let object = renderer.create_object(ObjectDesc {
+        mesh,
+        material,
+        transform: transform_from_matrix(&Mat4::identity()),
+    })?;
+
+    // Record and submit the temporary object before retiring it.
+    renderer.render(camera)?;
+    expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
+    expect_material_still_referenced(renderer.destroy_material(material), material);
+    expect_texture_still_referenced(renderer.destroy_texture(texture), texture);
+
+    // Retired dependents do not block destruction. Retire the whole hierarchy
+    // back to back while the submitted frame may still reference its GPU values.
+    renderer.destroy_object(object)?;
+    renderer.destroy_material(material)?;
+    renderer.destroy_texture(texture)?;
+    renderer.destroy_mesh(mesh)?;
+
+    assert!(matches!(
+        renderer.destroy_object(object),
+        Err(RenderError::InvalidObjectId(actual)) if actual == object
+    ));
+    assert!(matches!(
+        renderer.destroy_texture(texture),
+        Err(RenderError::InvalidTextureId(actual)) if actual == texture
+    ));
+
+    render_slots(renderer, camera, frames_in_flight)?;
+    Ok(())
 }
 
 pub(crate) struct Demo {
@@ -195,6 +270,29 @@ fn load_texture(path: &Path) -> Result<TextureData, DemoError> {
         format: TextureFormat::Rgba8Srgb,
         pixels: image.into_raw(),
     })
+}
+
+fn temporary_mesh() -> MeshData {
+    MeshData {
+        vertices: vec![
+            Vertex {
+                position: [0.0, 0.0, 0.0],
+                color: [1.0; 3],
+                tex_coord: [0.0, 0.0],
+            },
+            Vertex {
+                position: [0.25, 0.0, 0.0],
+                color: [1.0; 3],
+                tex_coord: [1.0, 0.0],
+            },
+            Vertex {
+                position: [0.0, 0.25, 0.0],
+                color: [1.0; 3],
+                tex_coord: [0.0, 1.0],
+            },
+        ],
+        indices: vec![0, 1, 2],
+    }
 }
 
 fn checker_texture() -> TextureData {

@@ -14,11 +14,12 @@ use crate::scene::{
 
 pub(crate) mod frame;
 pub(crate) mod resources;
+pub(crate) mod retirement;
 pub(crate) mod scene;
 pub(crate) mod store;
 
 pub use frame::FrameStatus;
-use frame::{FrameState, complete_recreation, recreation_outcome};
+use frame::{FrameState, complete_recreation, is_fatal_recreation_error, recreation_outcome};
 use resources::{
     create_command_resources, create_frame_synchronization, create_render_finished_semaphores,
 };
@@ -91,7 +92,41 @@ impl Renderer {
         Self::initialize(window, config)
     }
 
+    fn reclaim_completed_slots(&mut self) -> Result<()> {
+        self.frame.ensure_usable()?;
+        let device = &self.base.device_data.device;
+        let command_buffers = &self.command_buffers;
+        let in_flight_fences = &self.in_flight_fences;
+        let scene = &mut self.scene;
+        retirement::reclaim_completed_slots(
+            in_flight_fences.len(),
+            |frame_index| {
+                unsafe { device.get_fence_status(in_flight_fences[frame_index]) }
+                    .map_vk(RenderError::GetFrameFenceStatus)
+            },
+            |frame_index| {
+                unsafe {
+                    device.reset_command_buffer(
+                        command_buffers[frame_index],
+                        vk::CommandBufferResetFlags::empty(),
+                    )
+                }
+                .map_vk(RenderError::ResetCommandBuffer)
+            },
+            |frame_index| scene.reclaim_slot(frame_index),
+        )
+    }
+
+    /// Leaves the queues intact on temporary errors, so a later call can retry.
+    fn reclaim_if_possible(&mut self) -> Result<()> {
+        match self.reclaim_completed_slots() {
+            Err(error) if !is_fatal_recreation_error(&error) => Ok(()),
+            result => result,
+        }
+    }
+
     pub fn create_mesh(&mut self, data: MeshData) -> std::result::Result<MeshId, RenderError> {
+        self.reclaim_completed_slots()?;
         self.scene.create_mesh(&self.base, &self.command_pool, data)
     }
 
@@ -99,6 +134,7 @@ impl Renderer {
         &mut self,
         data: TextureData,
     ) -> std::result::Result<TextureId, RenderError> {
+        self.reclaim_completed_slots()?;
         self.scene
             .create_texture(&self.base, &self.command_pool, data)
     }
@@ -107,6 +143,7 @@ impl Renderer {
         &mut self,
         desc: MaterialDesc,
     ) -> std::result::Result<MaterialId, RenderError> {
+        self.reclaim_completed_slots()?;
         self.scene
             .create_material(&self.base, desc.base_color, desc.sampler)
     }
@@ -115,6 +152,7 @@ impl Renderer {
         &mut self,
         desc: ObjectDesc,
     ) -> std::result::Result<ObjectId, RenderError> {
+        self.reclaim_completed_slots()?;
         self.scene.create_object(&self.base, desc)
     }
 
@@ -126,6 +164,26 @@ impl Renderer {
         self.scene.set_object_transform(id, transform)
     }
 
+    pub fn destroy_object(&mut self, id: ObjectId) -> std::result::Result<(), RenderError> {
+        self.frame.ensure_usable()?;
+        self.scene.destroy_object(id)
+    }
+
+    pub fn destroy_material(&mut self, id: MaterialId) -> std::result::Result<(), RenderError> {
+        self.frame.ensure_usable()?;
+        self.scene.destroy_material(id)
+    }
+
+    pub fn destroy_texture(&mut self, id: TextureId) -> std::result::Result<(), RenderError> {
+        self.frame.ensure_usable()?;
+        self.scene.destroy_texture(id)
+    }
+
+    pub fn destroy_mesh(&mut self, id: MeshId) -> std::result::Result<(), RenderError> {
+        self.frame.ensure_usable()?;
+        self.scene.destroy_mesh(id)
+    }
+
     pub fn render(&mut self, camera: &Camera) -> std::result::Result<FrameStatus, RenderError> {
         self.render_scene(camera)
     }
@@ -133,6 +191,7 @@ impl Renderer {
     fn render_scene(&mut self, camera: &Camera) -> Result<FrameStatus> {
         self.frame.ensure_usable()?;
         let Some(frame_index) = self.frame.frame_index() else {
+            self.reclaim_if_possible()?;
             return Ok(FrameStatus::Suspended);
         };
 
@@ -157,6 +216,8 @@ impl Renderer {
                     vk::CommandBufferResetFlags::empty(),
                 )
                 .map_vk(RenderError::ResetCommandBuffer)?;
+
+            self.scene.reclaim_slot(frame_index);
 
             let acquire_image_result = self
                 .base
@@ -258,7 +319,9 @@ impl Renderer {
     }
 
     fn try_recreate_swapchain(&mut self, window_size: PhysicalSize<u32>) -> Result<FrameStatus> {
-        let result = self.recreate_swapchain_inner(window_size);
+        let result = self
+            .reclaim_if_possible()
+            .and_then(|()| self.recreate_swapchain_inner(window_size));
         complete_recreation(result, || self.base.invalidate_swapchain())
     }
 
@@ -291,6 +354,7 @@ impl Renderer {
         self.frame.window_size = window_size;
         if window_size.width == 0 || window_size.height == 0 {
             self.frame.is_suspended = true;
+            self.reclaim_if_possible()?;
             return Ok(FrameStatus::Suspended);
         }
         self.recreate_swapchain(window_size)

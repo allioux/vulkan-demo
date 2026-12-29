@@ -90,7 +90,6 @@ impl<I: ResourceId, T> ResourceStore<I, T> {
         self.slots.iter_mut().filter_map(|slot| slot.value.as_mut())
     }
 
-    #[cfg(test)]
     pub(crate) fn remove(&mut self, id: I) -> Option<T> {
         if id.owner() != self.owner {
             return None;

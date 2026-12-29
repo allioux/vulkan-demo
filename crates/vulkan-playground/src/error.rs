@@ -65,6 +65,12 @@ pub enum RenderError {
     InvalidMaterialId(MaterialId),
     #[error("Invalid object ID: {0:?}")]
     InvalidObjectId(ObjectId),
+    #[error("Cannot destroy mesh {0:?}: it is still referenced by an object")]
+    MeshStillReferenced(MeshId),
+    #[error("Cannot destroy texture {0:?}: it is still referenced by a material")]
+    TextureStillReferenced(TextureId),
+    #[error("Cannot destroy material {0:?}: it is still referenced by an object")]
+    MaterialStillReferenced(MaterialId),
 
     #[error("Mesh has no vertices")]
     NoMeshVertices,
@@ -277,6 +283,8 @@ pub enum RenderError {
     #[error("Failed to create a render-finished semaphore: {0}")]
     CreateRenderFinishedSemaphore(#[source] VulkanError),
 
+    #[error("Failed to get the frame fence status: {0}")]
+    GetFrameFenceStatus(#[source] VulkanError),
     #[error("Failed to wait for the frame fence: {0}")]
     WaitForFrameFence(#[source] VulkanError),
     #[error("Failed to reset the frame command buffer: {0}")]

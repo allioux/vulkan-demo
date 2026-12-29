@@ -10,7 +10,7 @@ The refactor should preserve the working Vulkan 1.4 renderer, including Linux an
 
 - The root manifest is a virtual Cargo workspace with two packages: `crates/vulkan-playground` for the reusable library and `crates/vulkan_example` for the demonstration executable. The executable depends on the library by path, and each package declares only its own direct dependencies.
 - `crates/vulkan_example/src/main.rs` owns `winit`, window creation, and application lifecycle. `crates/vulkan_example/src/demo.rs` owns Viking-room asset loading, demo shader selection, camera setup, two-object composition, and rotation policy. Both objects share one mesh but have independent materials, textures, and transforms; the second texture is a generated checkerboard. The executable crate also owns the demo assets and shader build script.
-- `crates/vulkan-playground/src/renderer.rs` owns the public `Renderer`/`RendererConfig` API, common initialization, frame submission/presentation, recreation, and shutdown. `crates/vulkan-playground/src/renderer/frame.rs` and `resources.rs` contain reusable frame state, status, recreation, and resource-creation policy.
+- `crates/vulkan-playground/src/renderer.rs` owns the public `Renderer`/`RendererConfig` API, common initialization, resource creation/destruction, frame submission/presentation, recreation, deferred reclamation, and shutdown. `crates/vulkan-playground/src/renderer/frame.rs` and `resources.rs` contain reusable frame state, status, recreation, and resource-creation policy.
 - `crates/vulkan-playground/src/scene.rs` and `crates/vulkan-playground/src/scene/` define engine-owned mesh, vertex, texture, sampler/material, shader, camera, transform, and object inputs, plus opaque `MeshId`, `TextureId`, `MaterialId`, and `ObjectId` values. They do not expose Vulkan or VMA types.
 - `crates/vulkan-playground/src/renderer/scene.rs` contains the private `GpuScene`, which coordinates stored `GpuObject`, `GpuMesh`, `GpuTexture`, and `GpuMaterial` resources and the canonical pipeline. Each object owns its transform, per-frame uniform buffers, descriptor pool, and descriptor sets. `Renderer::new` constructs an empty renderer, resources and objects are created explicitly, and `Renderer::render` takes only a camera.
 - `crates/vulkan-playground/src/lib.rs` re-exports the renderer, resource and object IDs, engine-owned input types, frame statuses, and typed errors. `crates/vulkan-playground/src/backend/vulkan/` contains the Vulkan implementation and RAII object wrappers as a private library module. The executable handles retryable recreation by matching `RenderError` directly.
@@ -41,11 +41,13 @@ crates/
 │       ├── renderer/
 │       │   ├── frame.rs    # Frame state, statuses, and recreation
 │       │   ├── resources.rs # Shared command/shader/synchronization creation
+│       │   ├── retirement.rs # Failure-atomic per-slot deferred reclamation
 │       │   ├── scene.rs    # Private GPU scene and multi-object recording
 │       │   ├── scene/
 │       │   │   ├── material.rs
 │       │   │   ├── mesh.rs
 │       │   │   ├── object.rs
+│       │   │   ├── retirement.rs # Scene-resource retirement queues
 │       │   │   └── texture.rs
 │       │   └── store.rs    # Private generational resource storage
 │       ├── scene.rs        # Public engine-owned inputs and opaque IDs
@@ -74,6 +76,12 @@ Run the demonstration with:
 
 ```bash
 cargo run -p vulkan_example
+```
+
+Normal launches skip the temporary destruction cycle. Run it explicitly during startup with:
+
+```bash
+cargo run -p vulkan_example -- --self-test
 ```
 
 ## Ownership boundaries
@@ -227,7 +235,7 @@ Tasks and status:
 - [x] Scope opaque IDs to their originating store so identical slot/generation pairs from different renderers cannot alias, with cross-store regression coverage.
 - [x] Complete final static, public-boundary, independent-review, and NVIDIA/lavapipe validation for the removed compatibility path.
 
-The following checkpoint 2 API is current:
+The checkpoint 2 API was:
 
 ```rust
 pub struct MaterialDesc {
@@ -266,7 +274,7 @@ impl Renderer {
 }
 ```
 
-Invalid IDs receive operation-specific `RenderError` variants. GPU removal remains deliberately absent until checkpoint 3.
+At checkpoint 2, invalid IDs received operation-specific `RenderError` variants, and GPU removal was deliberately absent until checkpoint 3.
 
 Checkpoint 2 is complete on Linux: formatting, locked all-target checks, strict Clippy, rustdoc with warnings denied, 59 tests, the public-boundary audit, and NVIDIA/lavapipe render, resize, and shutdown all passed. Both textures were visually confirmed. Normal runs covered host image copy, and an out-of-tree forced-capability run covered staging fallback without changing the working tree. Independent review found cross-renderer ID aliasing; the owner-scoped ID fix and its regression test were re-reviewed with no remaining findings. macOS has not been rerun during Phase 3.
 
@@ -286,7 +294,15 @@ Follow-up validation is complete: 63 tests, strict Clippy, rustdoc with warnings
 
 #### Checkpoint 3 — Deferred destruction
 
-The following methods are planned, not current. Logical removal will be immediate, while physical reclamation will be deferred until submitted frames no longer reference the resource:
+Tasks and status:
+
+- [x] Design fence- and command-buffer-aware retirement and dependency validation.
+- [x] Make store removal production-ready and retain object/material dependency IDs.
+- [x] Add the public destroy methods and per-slot retirement queues.
+- [x] Add stale-ID, reference, retirement, and destruction-during-rendering coverage.
+- [x] Complete independent review and Linux runtime validation.
+
+The following methods are current. Logical removal is immediate, while physical reclamation is deferred until submitted frames no longer reference the resource:
 
 ```rust
 impl Renderer {
@@ -297,17 +313,28 @@ impl Renderer {
 }
 ```
 
-Checkpoint 3 adds these destroy methods and per-frame retirement queues. Destroying a mesh, texture, or material that is still referenced will fail with a dedicated `StillReferenced` error; callers will destroy objects before their dependencies.
+Design constraints:
+
+- Each retired value is shared by every frame-slot queue. A slot queue is cleared only after that slot’s fence wait and command-buffer reset; the value drops when the final slot releases it. Repeated reclamation of an empty slot is harmless.
+- Normal reclamation happens before image acquisition and new recording. Failed fence waits or command-buffer resets leave the affected retirement queue untouched.
+- Resource creation, suspended rendering, resize, and recreation also inspect every fence. All-slot polling collects every fence status, resets every signaled slot’s command buffer, and only then reclaims any queue. A status or reset failure therefore leaves every retirement queue untouched, although an earlier command-buffer reset may already have happened.
+- These polling paths prevent completed work from being starved by suspension or repeated recreation without device-idle stalls. Retention can still grow while a fence remains unsignaled; there is no hard retention bound until the GPU completes and a later poll succeeds.
+- Destroy methods deliberately do not poll before dependency checks, keeping active-reference results deterministic, and reject use after a failed frame. Retired-resource cleanup during suspended rendering, zero-sized resize, and recreation is best-effort: nonfatal errors leave the queues intact and are ignored so a later call can retry, while device or surface loss still propagates. Zero-sized resize establishes suspension first, and recreation keeps the same frame fences. Errors from recreation itself still follow the normal invalidation and state-finalization path.
+- Only active objects/materials block dependency destruction. Once their dependents are retired, an object, material, texture, and mesh can be destroyed back to back. Dependents are retired before their dependencies, and each slot reclaims objects, materials, textures, then meshes, preserving GPU drop order even with staggered retirement and reclamation. `MaterialStillReferenced`, `TextureStillReferenced`, and `MeshStillReferenced` reject destruction while an active dependent still needs the resource.
+- Removed IDs become stale immediately, while slot reuse increments the generation and allows old and new GPU values to coexist safely.
+- Renderer shutdown waits for device idle and drops command buffers before the scene. Within the scene, retired values drop before active resources, and dependent resource types drop before their dependencies.
+
+Checkpoint 3 deferred destruction is complete on Linux: 74 tests (72 library and 2 binary), formatting, locked all-target checks, strict Clippy, rustdoc with warnings denied, and diff checks passed. Drop-event tests cover back-to-back retirement, staggered and all-slot reclamation, and shutdown ordering. A normal NVIDIA launch skipped the self-test and rendered, resized, and shut down cleanly. Explicit `--self-test` runs on NVIDIA and lavapipe printed `Vulkan destruction self-test passed`, then completed the back-to-back destruction cycle, rendering, resizing, and shutdown with exit code 0 and no Vulkan validation or VMA diagnostics. Independent reviews confirmed the cross-type drop-order proof and found no scene-resource lifetime defect in the best-effort cleanup interleavings; the relaxed recreation error contract is documented above. macOS has not been rerun during Phase 3.
 
 Phase 3 exit criteria:
 
 - [x] Multiple textures can be uploaded and bound through the public API.
 - [ ] Batched staging and host-copy paths both remain covered.
-- [ ] Resource destruction cannot invalidate in-flight frames.
+- [x] Resource destruction cannot invalidate in-flight frames.
 - [ ] Canonical vertex and descriptor shader interfaces are validated rather than only checking entry point and stage.
 - [x] The example demonstrates the library rather than accessing backend internals.
 
-The batch criterion still needs an explicit multi-texture batch-upload test: the current public `create_texture` method uploads one texture per call. The checkpoint 2 runtime runs covered normal host image copy and forced staging fallback, but were not a multi-texture batch test.
+The batch criterion still needs an explicit multi-texture batch-upload test: the current public `create_texture` method uploads one texture per call. The checkpoint 2 and 3 runtime runs covered normal uploads and forced staging fallback, but were not multi-texture batch tests.
 
 ### Phase 4 — Introduce scene and frame abstractions
 
@@ -354,7 +381,7 @@ Revisit these only when concrete library users demonstrate the need.
 
 ## Immediate next step
 
-The post-checkpoint-2 correctness follow-ups and their Linux validation are complete. Start checkpoint 3 with logical removal, reference validation, and per-frame deferred destruction. Before calling Phase 3 complete, also add explicit multi-texture batch-upload coverage and canonical shader-interface validation, and rerun the demo on macOS when that environment is available.
+Checkpoint 3 deferred destruction and its Linux validation are complete. Next add explicit multi-texture batch-upload coverage, then canonical vertex and descriptor shader-interface validation. Rerun the demo on macOS when that environment is available. Do not start Phase 4 until the remaining Phase 3 exit criteria are complete.
 
 ## Validation checklist for every phase
 

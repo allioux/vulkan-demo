@@ -6,7 +6,7 @@ use crate::backend::vulkan::Base;
 use crate::backend::vulkan::buffer::{Buffer, MappedBuffer};
 use crate::backend::vulkan::objects::{DescriptorPool, DescriptorSetLayout, DescriptorSetList};
 use crate::error::{RenderError, Result, VkResultExt};
-use crate::scene::{MeshId, ObjectDesc, Transform};
+use crate::scene::{MaterialId, MeshId, ObjectDesc, Transform};
 
 use super::UniformBufferObject;
 use super::material::GpuMaterial;
@@ -14,6 +14,7 @@ use super::texture::GpuTexture;
 
 pub(crate) struct GpuObject {
     mesh_id: MeshId,
+    material_id: MaterialId,
     transform: Transform,
     // Descriptor sets reference the uniform buffers and material resources, so
     // they must be dropped first. Objects themselves drop before materials.
@@ -32,7 +33,7 @@ impl GpuObject {
     ) -> Result<Self> {
         let ObjectDesc {
             mesh: mesh_id,
-            material: _,
+            material: material_id,
             transform,
         } = desc;
         let allocator = Arc::clone(base.device_data.allocator()?);
@@ -118,6 +119,7 @@ impl GpuObject {
 
         Ok(Self {
             mesh_id,
+            material_id,
             transform,
             descriptor_sets,
             uniform_buffers,
@@ -126,6 +128,10 @@ impl GpuObject {
 
     pub(crate) fn mesh_id(&self) -> MeshId {
         self.mesh_id
+    }
+
+    pub(crate) fn material_id(&self) -> MaterialId {
+        self.material_id
     }
 
     pub(crate) fn transform(&self) -> Transform {

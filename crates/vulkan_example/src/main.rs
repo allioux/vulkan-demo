@@ -2,7 +2,7 @@ mod demo;
 
 use std::sync::Arc;
 
-use demo::{Demo, DemoAssets, create_objects};
+use demo::{Demo, DemoAssets, create_objects, run_destruction_cycle};
 use eyre::{Report, Result, WrapErr};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -22,15 +22,17 @@ struct Application {
     demo: Option<Demo>,
     window: Option<Arc<Window>>,
     failure: Option<Report>,
+    run_self_test: bool,
 }
 
 impl Application {
-    fn new() -> Application {
+    fn new(run_self_test: bool) -> Application {
         Application {
             renderer: None,
             demo: None,
             window: None,
             failure: None,
+            run_self_test,
         }
     }
 
@@ -79,14 +81,21 @@ impl Application {
             room_texture,
             checker_texture,
         } = assets;
+        let frames_in_flight = config.frames_in_flight.get();
+        let run_self_test = self.run_self_test;
         let result = Renderer::new(window, config).and_then(|mut renderer| {
             let objects = create_objects(&mut renderer, mesh, room_texture, checker_texture)?;
-            Ok((renderer, objects))
+            let demo = Demo::new(objects);
+            if run_self_test {
+                run_destruction_cycle(&mut renderer, &demo.camera, frames_in_flight)?;
+                println!("Vulkan destruction self-test passed");
+            }
+            Ok((renderer, demo))
         });
         match result {
-            Ok((renderer, objects)) => {
+            Ok((renderer, demo)) => {
                 self.renderer = Some(renderer);
-                self.demo = Some(Demo::new(objects));
+                self.demo = Some(demo);
             }
             Err(error) => self.fail(event_loop, "Failed to initialize Vulkan", error),
         }
@@ -195,7 +204,10 @@ impl ApplicationHandler for Application {
 }
 
 fn main() -> Result<()> {
-    let mut app = Application::new();
+    let run_self_test = std::env::args()
+        .skip(1)
+        .any(|argument| argument == "--self-test");
+    let mut app = Application::new(run_self_test);
     let event_loop = EventLoop::new().wrap_err("Failed to create event loop")?;
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut app).wrap_err("Event loop failed")?;
