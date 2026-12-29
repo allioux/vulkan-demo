@@ -12,6 +12,7 @@ pub use device_data::DeviceData;
 pub use image::{Image, ImageDescriptor, ImageView};
 pub use surface_data::SurfaceData;
 pub use swapchain_data::SwapchainData;
+pub use texture::{upload_textures, Texture, TextureData};
 
 use crate::base::buffer::Buffer;
 
@@ -21,6 +22,17 @@ mod device_data;
 mod image;
 mod surface_data;
 mod swapchain_data;
+mod texture;
+
+pub fn upload_texture(
+    base: &Base,
+    command_pool: vk::CommandPool,
+    data: TextureData,
+) -> Result<Texture, Box<dyn Error>> {
+    upload_textures(base, command_pool, vec![data])?
+        .pop()
+        .ok_or_else(|| "Vulkan returned no uploaded texture".into())
+}
 
 pub struct PipelineDescriptor<'a> {
     pub pipeline_layout: vk::PipelineLayout,
@@ -28,7 +40,7 @@ pub struct PipelineDescriptor<'a> {
     pub shader_stages_info: &'a [vk::PipelineShaderStageCreateInfo<'a>],
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct TransitionImageLayoutDesc {
     pub old_layout: vk::ImageLayout,
     pub new_layout: vk::ImageLayout,
@@ -55,7 +67,7 @@ impl TransitionImageLayoutDesc {
                 ..Default::default()
             })
         } else if old_layout == vk::ImageLayout::TRANSFER_DST_OPTIMAL
-            && new_layout == vk::ImageLayout::READ_ONLY_OPTIMAL
+            && new_layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
         {
             Ok(TransitionImageLayoutDesc {
                 old_layout,
@@ -124,6 +136,11 @@ pub struct Base {
 
 impl Base {
     pub fn new(window: Arc<Window>) -> Result<Base, Box<dyn Error>> {
+        let window_size = window.inner_size();
+        if window_size.width == 0 || window_size.height == 0 {
+            return Err("Cannot initialize Vulkan with a zero-sized window".into());
+        }
+
         unsafe {
             let entry = Entry::linked();
             let app_info = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_4);
@@ -179,8 +196,6 @@ impl Base {
                 ref surface,
                 ref surface_extension,
             } = surface_data;
-
-            let window_size = window.inner_size();
 
             let extent = vk::Extent2D {
                 height: window_size.height,
@@ -239,18 +254,15 @@ impl Base {
 
     pub fn recreate_swapchain(
         &mut self,
-        window_size: Option<PhysicalSize<u32>>,
+        window_size: PhysicalSize<u32>,
         command_pool: vk::CommandPool,
     ) -> Result<bool, Box<dyn Error>> {
         unsafe {
             self.device_data.device.device_wait_idle()?;
 
-            let extent = match window_size {
-                Some(size) => vk::Extent2D {
-                    height: size.height,
-                    width: size.width,
-                },
-                None => self.device_data.surface_extent,
+            let extent = vk::Extent2D {
+                height: window_size.height,
+                width: window_size.width,
             };
 
             let surface_capabilities = self
@@ -261,14 +273,11 @@ impl Base {
                     self.surface_data.surface,
                 )?;
 
-            let surface_extent = match surface_capabilities.current_extent.width {
-                u32::MAX => extent,
-                _ => surface_capabilities.current_extent,
-            };
-
-            if surface_extent.width == 0 || surface_extent.height == 0 {
+            let Some(surface_extent) =
+                capabilities::select_surface_extent(&surface_capabilities, extent)
+            else {
                 return Ok(false);
-            }
+            };
 
             let new_depth_buffering_data = self.create_depth_image(command_pool, surface_extent)?;
 
@@ -701,15 +710,13 @@ impl Base {
         }
     }
 
-    pub fn copy_buffer_to_image(
+    pub fn record_copy_buffer_to_image(
         &self,
-        command_pool: vk::CommandPool,
+        command_buffer: vk::CommandBuffer,
         buffer: &Buffer,
         image: vk::Image,
         image_extent: vk::Extent3D,
-    ) -> VkResult<()> {
-        let command_buffer = self.begin_single_time_commands(command_pool)?;
-
+    ) {
         let image_subresource = vk::ImageSubresourceLayers::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .mip_level(0)
@@ -733,8 +740,26 @@ impl Base {
                 &[region],
             );
         }
+    }
 
-        self.end_single_time_commands(command_pool, command_buffer)
+    pub fn supports_host_image_copy(&self, format: vk::Format) -> bool {
+        if !self.device_data.host_image_copy {
+            return false;
+        }
+
+        let mut properties3 = vk::FormatProperties3::default();
+        let mut properties2 = vk::FormatProperties2::default().push(&mut properties3);
+        unsafe {
+            self.instance.get_physical_device_format_properties2(
+                self.device_data.physical_device,
+                format,
+                &mut properties2,
+            );
+        }
+
+        properties3
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags2::HOST_IMAGE_TRANSFER)
     }
 
     pub fn find_supported_format(

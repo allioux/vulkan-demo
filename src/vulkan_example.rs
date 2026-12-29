@@ -6,16 +6,40 @@ use std::time::Instant;
 use ash::util::{read_spv, Align};
 use ash::vk::{self};
 use ash::VkResult;
-use image::{EncodableLayout, GenericImageView, ImageReader};
+use image::ImageReader;
 use nalgebra_glm::{vec2, vec3, Mat4, Vec2, Vec3};
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
 use crate::base::buffer::Buffer;
-use crate::base::{
-    Base, DeviceData, Image, ImageDescriptor, ImageView, PipelineDescriptor,
-    TransitionImageLayoutDesc,
-};
+use crate::base::{upload_texture, Base, DeviceData, PipelineDescriptor, Texture, TextureData};
+
+#[derive(Debug)]
+pub struct RecreatePending {
+    error: Box<dyn Error>,
+}
+
+impl RecreatePending {
+    fn new(error: Box<dyn Error>) -> Self {
+        Self { error }
+    }
+}
+
+impl std::fmt::Display for RecreatePending {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Swapchain recreation failed: {}; will retry on the next nonzero resize",
+            self.error
+        )
+    }
+}
+
+impl Error for RecreatePending {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.error.as_ref())
+    }
+}
 
 #[repr(C)]
 struct Vertex {
@@ -74,6 +98,7 @@ pub struct VulkanExample {
     in_flight_frames: u32,
     current_frame: u32,
     is_suspended: bool,
+    window_size: PhysicalSize<u32>,
     vertex_buffer: Buffer,
     index_buffer: Buffer,
     index_count: u32,
@@ -82,9 +107,7 @@ pub struct VulkanExample {
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
     descriptor_sets: Vec<vk::DescriptorSet>,
-    // Held for RAII; declaration order destroys the view before the image.
-    _texture_image_view: ImageView,
-    _texture_image: Image,
+    _texture: Texture,
     sampler: vk::Sampler,
     instant: Instant,
     // Keep Base last so GPU resources are dropped before allocator/device shutdown.
@@ -126,6 +149,7 @@ impl VulkanExample {
     }
 
     pub fn new(window: Arc<Window>) -> Result<VulkanExample, Box<dyn Error>> {
+        let window_size = window.inner_size();
         let texture_path = "textures/viking_room.png";
         let model_path = "models/viking_room.obj";
 
@@ -151,8 +175,7 @@ impl VulkanExample {
             descriptor_pool,
             descriptor_set_layout,
             descriptor_sets,
-            texture_image,
-            texture_image_view,
+            texture,
             sampler,
             vertex_buffer,
             index_buffer,
@@ -235,77 +258,20 @@ impl VulkanExample {
 
             // TEXTURE IMAGE
 
-            let image = ImageReader::open(texture_path)?.decode()?;
-            let image_data = image.to_rgba8();
-            let (width, height) = image.dimensions();
-            let image_extent = vk::Extent3D {
-                height,
-                width,
-                depth: 1,
-            };
-            let buffer_size = (height * width * 4 * size_of::<u8>() as u32) as u64;
-
-            let mut staging_buffer = Buffer::new(
-                Arc::clone(&allocator),
-                buffer_size,
-                vk::BufferUsageFlags::TRANSFER_SRC,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            )?;
-
-            let ptr = staging_buffer.map_memory()?;
-
-            let mut image_slice = Align::new(ptr, align_of::<u8>() as u64, buffer_size);
-            image_slice.copy_from_slice(image_data.as_bytes());
-
-            let texture_image = base.create_image(ImageDescriptor {
-                extent: image_extent,
-                format: vk::Format::R8G8B8A8_SRGB,
-                tiling: vk::ImageTiling::OPTIMAL,
-                usage: vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
-                properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            })?;
-
-            let command_buffer = base.begin_single_time_commands(command_pool)?;
-            base.transition_image_layout(
-                command_buffer,
-                texture_image.image,
-                vk::ImageAspectFlags::COLOR,
-                TransitionImageLayoutDesc::from_layouts(
-                    vk::ImageLayout::UNDEFINED,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                )?,
-            );
-            base.end_single_time_commands(command_pool, command_buffer)?;
-
-            base.copy_buffer_to_image(
+            let image_data = ImageReader::open(texture_path)?.decode()?.to_rgba8();
+            let (width, height) = image_data.dimensions();
+            let texture = upload_texture(
+                &base,
                 command_pool,
-                &staging_buffer,
-                texture_image.image,
-                image_extent,
-            )?;
-
-            staging_buffer.unmap_memory();
-            drop(staging_buffer);
-
-            let command_buffer = base.begin_single_time_commands(command_pool)?;
-            base.transition_image_layout(
-                command_buffer,
-                texture_image.image,
-                vk::ImageAspectFlags::COLOR,
-                TransitionImageLayoutDesc::from_layouts(
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    vk::ImageLayout::READ_ONLY_OPTIMAL,
-                )?,
-            );
-            base.end_single_time_commands(command_pool, command_buffer)?;
-
-            // IMAGE VIEW
-
-            let texture_image_view = ImageView::new(
-                &base.device_data.device,
-                texture_image.image,
-                vk::Format::R8G8B8A8_SRGB,
-                vk::ImageAspectFlags::COLOR,
+                TextureData {
+                    pixels: image_data.into_raw(),
+                    extent: vk::Extent3D {
+                        height,
+                        width,
+                        depth: 1,
+                    },
+                    format: vk::Format::R8G8B8A8_SRGB,
+                },
             )?;
 
             // SAMPLER
@@ -407,8 +373,8 @@ impl VulkanExample {
                     .buffer_info(std::slice::from_ref(&ubo_info));
 
                 let image_info = vk::DescriptorImageInfo::default()
-                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                    .image_view(texture_image_view.view)
+                    .image_layout(texture.layout())
+                    .image_view(texture.view())
                     .sampler(sampler);
 
                 let image_descriptor_write = vk::WriteDescriptorSet::default()
@@ -493,8 +459,7 @@ impl VulkanExample {
                 descriptor_pool,
                 descriptor_set_layout,
                 descriptor_sets,
-                texture_image,
-                texture_image_view,
+                texture,
                 sampler,
                 vertex_buffer,
                 index_buffer,
@@ -515,6 +480,7 @@ impl VulkanExample {
             in_flight_frames,
             current_frame: 0,
             is_suspended: false,
+            window_size,
             vertex_buffer,
             index_buffer,
             index_count,
@@ -523,8 +489,7 @@ impl VulkanExample {
             descriptor_pool,
             descriptor_set_layout,
             descriptor_sets,
-            _texture_image_view: texture_image_view,
-            _texture_image: texture_image,
+            _texture: texture,
             sampler,
             instant: Instant::now(),
             base,
@@ -682,17 +647,17 @@ impl VulkanExample {
                     match queue_present_result {
                         Ok(present_suboptimal) => {
                             if acquire_suboptimal || present_suboptimal {
-                                return self.recreate_swapchain(None);
+                                return self.recreate_swapchain(self.window_size);
                             }
                         }
                         Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-                            return self.recreate_swapchain(None)
+                            return self.recreate_swapchain(self.window_size)
                         }
                         Err(err) => return Err(Box::new(err)),
                     }
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-                    return self.recreate_swapchain(None)
+                    return self.recreate_swapchain(self.window_size)
                 }
                 Err(err) => return Err(Box::new(err)),
             }
@@ -702,10 +667,7 @@ impl VulkanExample {
         }
     }
 
-    fn recreate_swapchain(
-        &mut self,
-        window_size: Option<PhysicalSize<u32>>,
-    ) -> Result<(), Box<dyn Error>> {
+    fn recreate_swapchain(&mut self, window_size: PhysicalSize<u32>) -> Result<(), Box<dyn Error>> {
         match self.try_recreate_swapchain(window_size) {
             Ok(true) => {
                 self.is_suspended = false;
@@ -717,14 +679,14 @@ impl VulkanExample {
             }
             Err(error) => {
                 self.is_suspended = true;
-                Err(error)
+                Err(Box::new(RecreatePending::new(error)))
             }
         }
     }
 
     fn try_recreate_swapchain(
         &mut self,
-        window_size: Option<PhysicalSize<u32>>,
+        window_size: PhysicalSize<u32>,
     ) -> Result<bool, Box<dyn Error>> {
         if !self
             .base
@@ -751,11 +713,12 @@ impl VulkanExample {
     }
 
     pub fn resize(&mut self, window_size: PhysicalSize<u32>) -> Result<(), Box<dyn Error>> {
+        self.window_size = window_size;
         if window_size.width == 0 || window_size.height == 0 {
             self.is_suspended = true;
             return Ok(());
         }
-        self.recreate_swapchain(Some(window_size))
+        self.recreate_swapchain(window_size)
     }
 }
 

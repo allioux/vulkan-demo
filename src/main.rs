@@ -15,12 +15,12 @@ use winit::{
 mod base;
 
 mod vulkan_example;
-use vulkan_example::VulkanExample;
+use vulkan_example::{RecreatePending, VulkanExample};
 
 struct Application {
     vulkan_example: Option<VulkanExample>,
     window: Option<Arc<Window>>,
-    failed: bool,
+    failure: Option<String>,
 }
 
 impl Application {
@@ -28,27 +28,75 @@ impl Application {
         Application {
             vulkan_example: None,
             window: None,
-            failed: false,
+            failure: None,
         }
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, context: &str, error: impl std::fmt::Display) {
-        eprintln!("{context}: {error}");
-        self.failed = true;
+        if self.failure.is_some() {
+            return;
+        }
+
+        let message = format!("{context}: {error}");
+        eprintln!("{message}");
+        self.failure = Some(message);
         event_loop.exit();
     }
 
+    fn handle_error(&mut self, event_loop: &ActiveEventLoop, context: &str, error: Box<dyn Error>) {
+        if error.downcast_ref::<RecreatePending>().is_some() {
+            eprintln!("{context}: {error}");
+            return;
+        }
+        self.fail(event_loop, context, error);
+    }
+
+    fn initialize(&mut self, event_loop: &ActiveEventLoop) {
+        if self.failure.is_some() || self.vulkan_example.is_some() {
+            return;
+        }
+
+        let Some(window) = self.window.as_ref().cloned() else {
+            return;
+        };
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+
+        match VulkanExample::new(window) {
+            Ok(vulkan_example) => self.vulkan_example = Some(vulkan_example),
+            Err(error) => self.fail(event_loop, "Failed to initialize Vulkan", error),
+        }
+    }
+
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.failure.is_some() {
+            return;
+        }
+
         let result = match self.vulkan_example.as_mut() {
             Some(vulkan_example) => vulkan_example.draw_frame(),
             None => Ok(()),
         };
         if let Err(error) = result {
-            self.fail(event_loop, "Failed to draw frame", error);
+            self.handle_error(event_loop, "Failed to draw frame", error);
         }
     }
 
     fn resize(&mut self, event_loop: &ActiveEventLoop, size: PhysicalSize<u32>) {
+        if self.failure.is_some() {
+            return;
+        }
+
+        if self.vulkan_example.is_none() {
+            self.initialize(event_loop);
+            if self.vulkan_example.is_some() {
+                self.draw_frame(event_loop);
+                return;
+            }
+        }
+
         let result = match self.vulkan_example.as_mut() {
             Some(vulkan_example) => vulkan_example
                 .resize(size)
@@ -56,7 +104,7 @@ impl Application {
             None => Ok(()),
         };
         if let Err(error) = result {
-            self.fail(event_loop, "Failed to resize or draw", error);
+            self.handle_error(event_loop, "Failed to resize or draw", error);
         }
     }
 }
@@ -78,14 +126,8 @@ impl ApplicationHandler for Application {
             }
         };
         window.set_cursor_visible(false);
-
-        match VulkanExample::new(Arc::clone(&window)) {
-            Ok(vulkan_example) => {
-                self.vulkan_example = Some(vulkan_example);
-                self.window = Some(window);
-            }
-            Err(error) => self.fail(event_loop, "Failed to initialize Vulkan", error),
-        }
+        self.window = Some(window);
+        self.initialize(event_loop);
     }
 
     fn window_event(
@@ -120,8 +162,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut app)?;
 
-    if app.failed {
-        return Err("Application failed".into());
+    if let Some(error) = app.failure {
+        return Err(error.into());
     }
     Ok(())
 }

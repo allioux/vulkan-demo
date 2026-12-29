@@ -17,21 +17,29 @@ pub struct DeviceData {
     pub queue_family_index: u32,
     pub surface_extent: vk::Extent2D,
     pub surface_format_khr: vk::SurfaceFormatKHR,
+    pub host_image_copy: bool,
 }
 
-fn supports_required_features(instance: &Instance, physical_device: vk::PhysicalDevice) -> bool {
+// Returns the optional host-image-copy support when all required features are present.
+fn query_required_features(
+    instance: &Instance,
+    physical_device: vk::PhysicalDevice,
+) -> Option<bool> {
     unsafe {
         let features = instance.get_physical_device_features(physical_device);
         let mut dynamic_rendering = vk::PhysicalDeviceDynamicRenderingFeatures::default();
         let mut synchronization2 = vk::PhysicalDeviceSynchronization2Features::default();
+        let mut host_image_copy = vk::PhysicalDeviceHostImageCopyFeatures::default();
         let mut features2 = vk::PhysicalDeviceFeatures2::default()
             .push(&mut dynamic_rendering)
-            .push(&mut synchronization2);
+            .push(&mut synchronization2)
+            .push(&mut host_image_copy);
         instance.get_physical_device_features2(physical_device, &mut features2);
 
-        features.sampler_anisotropy == vk::TRUE
+        (features.sampler_anisotropy == vk::TRUE
             && dynamic_rendering.dynamic_rendering == vk::TRUE
-            && synchronization2.synchronization2 == vk::TRUE
+            && synchronization2.synchronization2 == vk::TRUE)
+            .then_some(host_image_copy.host_image_copy == vk::TRUE)
     }
 }
 
@@ -39,7 +47,7 @@ fn select_physical_device(
     instance: &Instance,
     surface: vk::SurfaceKHR,
     surface_extension: &khr::surface::Instance,
-) -> Result<(vk::PhysicalDevice, u32, bool), Box<dyn Error>> {
+) -> Result<(vk::PhysicalDevice, u32, bool, bool), Box<dyn Error>> {
     let physical_devices = unsafe { instance.enumerate_physical_devices()? };
 
     for &physical_device in &physical_devices {
@@ -56,9 +64,9 @@ fn select_physical_device(
         let use_portability_subset =
             capabilities::has_extension(&extensions, PORTABILITY_SUBSET_NAME);
 
-        if !supports_required_features(instance, physical_device) {
+        let Some(host_image_copy) = query_required_features(instance, physical_device) else {
             continue;
-        }
+        };
 
         let queue_families =
             unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
@@ -75,7 +83,12 @@ fn select_physical_device(
                 )?
             };
             if surface_support {
-                return Ok((physical_device, index as u32, use_portability_subset));
+                return Ok((
+                    physical_device,
+                    index as u32,
+                    use_portability_subset,
+                    host_image_copy,
+                ));
             }
         }
     }
@@ -91,7 +104,7 @@ impl DeviceData {
         extent: vk::Extent2D,
     ) -> Result<DeviceData, Box<dyn Error>> {
         unsafe {
-            let (physical_device, queue_family_index, use_portability_subset) =
+            let (physical_device, queue_family_index, use_portability_subset, host_image_copy) =
                 select_physical_device(instance, surface, surface_extension)?;
 
             let mut enabled_extension_names = vec![khr::swapchain::NAME.as_ptr()];
@@ -103,18 +116,23 @@ impl DeviceData {
                 vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
             let mut synchronization2_feature =
                 vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
+            let mut host_image_copy_feature =
+                vk::PhysicalDeviceHostImageCopyFeatures::default().host_image_copy(host_image_copy);
             let enabled_features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(true);
 
             let queue_create_info = vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(queue_family_index)
                 .queue_priorities(&[1.0]);
 
-            let device_create_info = vk::DeviceCreateInfo::default()
+            let mut device_create_info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(std::slice::from_ref(&queue_create_info))
                 .enabled_extension_names(&enabled_extension_names)
                 .enabled_features(&enabled_features)
                 .push(&mut dynamic_rendering_feature)
                 .push(&mut synchronization2_feature);
+            if host_image_copy {
+                device_create_info = device_create_info.push(&mut host_image_copy_feature);
+            }
 
             let device = instance.create_device(physical_device, &device_create_info, None)?;
 
@@ -142,10 +160,8 @@ impl DeviceData {
             let surface_capabilities = surface_extension
                 .get_physical_device_surface_capabilities(physical_device, surface)?;
 
-            let surface_extent = match surface_capabilities.current_extent.width {
-                u32::MAX => extent,
-                _ => surface_capabilities.current_extent,
-            };
+            let surface_extent = capabilities::select_surface_extent(&surface_capabilities, extent)
+                .ok_or("Cannot initialize Vulkan with a zero surface extent")?;
 
             Ok(DeviceData {
                 device,
@@ -154,6 +170,7 @@ impl DeviceData {
                 queue_family_index,
                 surface_extent,
                 surface_format_khr,
+                host_image_copy,
             })
         }
     }
