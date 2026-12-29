@@ -1,0 +1,93 @@
+use crate::error::{RenderError, Result};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextureFormat {
+    Rgba8Unorm,
+    Rgba8Srgb,
+    Bgra8Unorm,
+    Bgra8Srgb,
+}
+
+impl TextureFormat {
+    pub(crate) const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgba8Unorm | Self::Rgba8Srgb | Self::Bgra8Unorm | Self::Bgra8Srgb => 4,
+        }
+    }
+}
+
+/// Tightly packed texels for a two-dimensional texture.
+#[derive(Debug)]
+pub struct TextureData {
+    pub width: u32,
+    pub height: u32,
+    pub format: TextureFormat,
+    pub pixels: Vec<u8>,
+}
+
+impl TextureData {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.width == 0 || self.height == 0 {
+            return Err(RenderError::ZeroTextureExtent);
+        }
+
+        let width = usize::try_from(self.width).map_err(RenderError::TextureWidthConversion)?;
+        let height = usize::try_from(self.height).map_err(RenderError::TextureHeightConversion)?;
+        let expected = self
+            .format
+            .bytes_per_pixel()
+            .checked_mul(width)
+            .and_then(|size| size.checked_mul(height))
+            .ok_or(RenderError::TextureSizeOverflow)?;
+
+        if self.pixels.len() != expected {
+            return Err(RenderError::TextureDataLength {
+                actual: self.pixels.len(),
+                expected,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texture(width: u32, height: u32, pixels: Vec<u8>) -> TextureData {
+        TextureData {
+            width,
+            height,
+            format: TextureFormat::Rgba8Srgb,
+            pixels,
+        }
+    }
+
+    #[test]
+    fn accepts_exact_packed_data() {
+        assert!(texture(2, 2, vec![0; 16]).validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_zero_extents_and_incorrect_lengths() {
+        assert!(matches!(
+            texture(0, 1, Vec::new()).validate(),
+            Err(RenderError::ZeroTextureExtent)
+        ));
+        assert!(matches!(
+            texture(2, 2, vec![0; 15]).validate(),
+            Err(RenderError::TextureDataLength {
+                actual: 15,
+                expected: 16
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_size_overflow() {
+        assert!(matches!(
+            texture(u32::MAX, u32::MAX, Vec::new()).validate(),
+            Err(RenderError::TextureSizeOverflow)
+        ));
+    }
+}

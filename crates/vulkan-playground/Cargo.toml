@@ -1,0 +1,17 @@
+[package]
+name = "vulkan-playground"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "vulkan_playground"
+path = "src/lib.rs"
+
+[dependencies]
+ash.workspace = true
+ash-window.workspace = true
+nalgebra-glm.workspace = true
+spirv-reflect.workspace = true
+thiserror.workspace = true
+vk-mem.workspace = true
+winit.workspace = true

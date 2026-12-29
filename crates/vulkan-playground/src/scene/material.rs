@@ -1,0 +1,56 @@
+use super::TextureData;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Filter {
+    Nearest,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AddressMode {
+    Repeat,
+    ClampToEdge,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SamplerDesc {
+    pub min_filter: Filter,
+    pub mag_filter: Filter,
+    pub address_mode: AddressMode,
+    pub anisotropy: bool,
+}
+
+impl Default for SamplerDesc {
+    fn default() -> Self {
+        Self {
+            min_filter: Filter::Linear,
+            mag_filter: Filter::Linear,
+            address_mode: AddressMode::Repeat,
+            anisotropy: true,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct MaterialDesc {
+    pub base_color: TextureData,
+    pub sampler: SamplerDesc,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_sampler_matches_the_existing_renderer() {
+        assert_eq!(
+            SamplerDesc::default(),
+            SamplerDesc {
+                min_filter: Filter::Linear,
+                mag_filter: Filter::Linear,
+                address_mode: AddressMode::Repeat,
+                anisotropy: true,
+            }
+        );
+    }
+}

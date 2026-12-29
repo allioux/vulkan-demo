@@ -8,53 +8,64 @@ The refactor should preserve the working Vulkan 1.4 renderer, including Linux an
 
 ## Current state
 
-- `src/main.rs` owns `winit`, window creation, and application lifecycle.
-- `src/vulkan_example.rs` mixes reusable rendering with demo-specific assets, shaders, pipeline descriptors, and rotation logic.
-- `src/base/` contains the Vulkan implementation and RAII owners, but it is currently compiled only into the binary.
-- Texture and extent data expose Vulkan types at what would become the library boundary.
-- Shader compilation writes beside the source files, and runtime asset paths depend on the process working directory.
-- Initialization unwind and the single-time command lifecycle use RAII owners with stage-level failure-injection coverage.
+- The root manifest is a virtual Cargo workspace with two packages: `crates/vulkan-playground` for the reusable library and `crates/vulkan_example` for the demonstration executable. The executable depends on the library by path, and each package declares only its own direct dependencies.
+- `crates/vulkan_example/src/main.rs` owns `winit`, window creation, and application lifecycle. `crates/vulkan_example/src/demo.rs` owns Viking-room asset loading, demo shader selection, camera setup, and rotation policy. The executable crate also owns the demo assets and shader build script.
+- `crates/vulkan-playground/src/renderer.rs` owns the public `Renderer`/`RendererConfig` API, common initialization, frame submission/presentation, recreation, and shutdown. `crates/vulkan-playground/src/renderer/frame.rs` and `resources.rs` contain reusable frame state, status, recreation, and resource-creation policy.
+- `crates/vulkan-playground/src/scene.rs` and `crates/vulkan-playground/src/scene/` define engine-owned mesh, vertex, texture, sampler/material, shader, camera, transform, and scene inputs. They do not expose Vulkan or VMA types.
+- `crates/vulkan-playground/src/renderer/scene.rs` contains the private `GpuScene`, which uploads the public inputs and owns the Vulkan buffers, texture, descriptors, and canonical pipeline. `Renderer::new` takes the scene; `Renderer::render` takes only a transform and camera.
+- `crates/vulkan-playground/src/lib.rs` re-exports the renderer, scene input types, frame statuses, and typed errors. `crates/vulkan-playground/src/backend/vulkan/` contains the Vulkan implementation and RAII object wrappers as a private library module. The executable handles retryable recreation by matching `RenderError` directly.
+- The executable's GLSL shaders compile into `OUT_DIR` and are embedded with `include_bytes!`; generated `.spv` files are absent from the source tree. Models and textures resolve from the executable crate's `CARGO_MANIFEST_DIR`, independently of the process working directory.
+- Initialization unwind and the single-time command lifecycle use RAII object wrappers with stage-level failure-injection coverage.
 - Swapchain recreation explicitly invalidates the old generation and retries; it does not preserve the old generation transactionally.
-- The planned allocation/recreation failure-injection work and Linux validation are complete. Physical macOS/KosmicKrisp validation remains.
+- The planned allocation/recreation failure-injection work and Linux/macOS validation are complete.
 
 ## Architectural decisions
 
-1. **Start with one package containing a library and a binary.** Introduce a Cargo workspace only when components need independent versioning or reuse.
-2. **Keep the Vulkan backend private.** Do not expose `ash`, `vk-mem`, raw Vulkan handles, `Base`, or `DeviceData` through the public API.
-3. **Keep the binary responsible for `winit` initially.** The library owns rendering; the example owns the event loop, window, input, demo assets, and scene composition. An optional engine-owned runtime can be added later.
+1. **Use a two-package Cargo workspace.** `crates/vulkan-playground` is the library and `crates/vulkan_example` is the executable, connected by a path dependency. Shared versions live in `[workspace.dependencies]`, but each package declares only the dependencies it uses so the demo and backend dependency sets remain separate.
+2. **Keep the Vulkan backend private.** Do not expose `ash`, `vk-mem`, raw Vulkan handles, `Base`, or `DeviceData` through the public API, and do not declare backend dependencies in the executable package.
+3. **Keep the executable responsible for the event loop initially.** The library owns rendering; the example owns window creation, input, demo assets, and scene composition. An optional engine-owned runtime can be added later.
 4. **Use engine-owned public data types.** Public APIs should use types such as `TextureFormat`, `Extent2D`, and `Extent3D`, not `vk::Format` or `vk::Extent3D`.
-5. **Use typed errors and frame statuses.** Replace public `Box<dyn Error>` and boolean recreation results with structured errors and explicit frame outcomes. Prefer `thiserror` for library error types and `eyre` for `vulkan_example` reporting.
+5. **Use typed errors and frame statuses.** Library failures use operation-specific `thiserror` variants, while `vulkan_example` uses `eyre` only for reporting. Frame and resize calls return `FrameStatus`; higher-level scene and frame abstractions remain a later phase.
 6. **Avoid premature abstraction.** Do not introduce a multi-backend trait, ECS, bindless renderer, or general render graph before real examples require them.
 
 ## Target layout
 
 ```text
-src/
-├── lib.rs
-├── renderer/
-│   ├── mod.rs          # Public Renderer API
-│   ├── frame.rs        # Acquire/record/submit/present lifecycle
-│   └── resources.rs    # Typed GPU-resource management
-├── scene/
-│   ├── mod.rs
-│   ├── camera.rs
-│   ├── mesh.rs
-│   ├── material.rs
-│   └── transform.rs
-├── backend/
-│   └── vulkan/         # Current base/ implementation, kept private
-└── bin/
-    └── vulkan_example.rs
-
-assets/
-├── engine/
-└── vulkan_example/     # Viking room, demo textures, and demo shaders
+Cargo.toml                  # Virtual workspace and shared dependency versions
+crates/
+├── vulkan-playground/      # Reusable library package
+│   ├── Cargo.toml
+│   └── src/
+│       ├── lib.rs
+│       ├── renderer.rs     # Public Renderer API and common frame lifecycle
+│       ├── renderer/
+│       │   ├── frame.rs    # Frame state, statuses, and recreation
+│       │   ├── resources.rs # Shared command/shader/synchronization creation
+│       │   └── scene.rs    # Private GPU representation of scene inputs
+│       ├── scene.rs        # Public engine-owned input types
+│       ├── scene/
+│       │   ├── camera.rs
+│       │   ├── material.rs
+│       │   ├── mesh.rs
+│       │   ├── shader.rs
+│       │   └── texture.rs
+│       └── backend/
+│           └── vulkan/     # Private Vulkan implementation
+└── vulkan_example/         # Demonstration executable package
+    ├── Cargo.toml
+    ├── build.rs            # Demo shader compilation
+    ├── src/
+    │   ├── main.rs         # Event loop and application lifecycle
+    │   └── demo.rs         # Asset loading, camera, and rotation
+    ├── models/
+    ├── shaders/
+    └── textures/
 ```
 
 Run the demonstration with:
 
 ```bash
-cargo run --bin vulkan_example
+cargo run -p vulkan_example
 ```
 
 ## Ownership boundaries
@@ -79,28 +90,28 @@ cargo run --bin vulkan_example
 
 ## Public API boundary
 
-The following is illustrative rather than a final signature:
+The initial API passes owned inputs at construction and per-frame camera/model inputs at render time:
 
 ```rust
-let mut renderer = Renderer::new(window, RendererConfig::default())?;
-
-let mesh = renderer.create_mesh(MeshData { /* ... */ })?;
-let texture = renderer.create_texture(TextureData { /* ... */ })?;
-let material = renderer.create_material(MaterialDesc {
-    base_color_texture: Some(texture),
-    ..Default::default()
-})?;
-
-let status = renderer.render(&scene, &camera)?;
+let shaders = ShaderSet {
+    vertex: ShaderSource::new(vertex_spirv, "main"),
+    fragment: ShaderSource::new(fragment_spirv, "main"),
+};
+let scene = SceneDesc {
+    mesh: MeshData { /* vertices and indices */ },
+    material: MaterialDesc { /* texture and sampler */ },
+};
+let mut renderer = Renderer::new(window, RendererConfig::new(shaders), scene)?;
+let status = renderer.render(&transform, &camera)?;
 ```
 
-Public building blocks should include:
+Public building blocks are:
 
 - `Renderer` and `RendererConfig`.
-- `Scene`, `Camera`, `MeshData`, `MaterialDesc`, and `TextureData`.
-- `MeshId`, `TextureId`, and `MaterialId`, eventually using generational indices so stale IDs cannot refer to newer resources.
+- `SceneDesc`, `Camera`, `Transform`, `MeshData`, `Vertex`, `MaterialDesc`, `SamplerDesc`, `TextureData`, `TextureFormat`, `ShaderSet`, and `ShaderSource`.
+- `MeshId`, `TextureId`, and `MaterialId` in Phase 3, eventually using generational indices so stale IDs cannot refer to newer resources.
 - `RenderError`, with recoverable and fatal failures distinguished without downcasting.
-- `FrameStatus::{Presented, Suspended, Recreated}` or an equivalent explicit result.
+- `FrameStatus::{Presented, Suspended, Recreated}`.
 
 ## Delivery phases
 
@@ -112,8 +123,8 @@ Tasks and status:
 - [x] Make single-time command allocation, recording, submission, and wait failures release resources safely.
 - [x] Make swapchain, depth-image, and semaphore recreation explicitly retryable.
 - [x] Add stage-level failure-injection tests for command allocation/submission/wait, swapchain image/view and semaphore creation, and recreation coordination.
-- [x] Retest initialization, rendering, repeated resizing, and shutdown on NVIDIA and llvmpipe, including missing-shader and missing-texture unwind.
-- [ ] Retest initialization, rendering, resizing, suspension where practical, and shutdown on macOS.
+- [x] Retest initialization, rendering, repeated resizing, and shutdown on NVIDIA and lavapipe, including missing-shader and missing-texture unwind.
+- [x] Retest initialization, rendering, resizing, suspension where practical, and shutdown on macOS.
 
 Exit criteria:
 
@@ -121,39 +132,45 @@ Exit criteria:
 - Recreation failures have defined recovery behavior, preserve primary and cleanup errors, and distinguish retryable from fatal outcomes.
 - Validation and VMA report no leaks during tested failure and shutdown paths.
 
-The Linux exit criteria are met; final Phase 0 closure awaits the physical macOS/KosmicKrisp run.
+Phase 0 is complete: Linux and physical macOS validation have passed.
 
 ### Phase 1 — Extract the library without changing behavior
 
-Tasks:
+Tasks and status:
 
-- Add `src/lib.rs` and a library target.
-- Move `src/base/` behind a private `backend::vulkan` module.
-- Move reusable renderer code out of `vulkan_example.rs`.
-- Add `src/bin/vulkan_example.rs` for the executable.
-- Expose only a minimal `Renderer` facade initially.
+- [x] Add `src/lib.rs` and a library target.
+- [x] Move `src/base/` behind a private `backend::vulkan` module.
+- [x] Move reusable renderer code out of `vulkan_example.rs` into `Renderer` and its frame/resource modules.
+- [x] Add `src/bin/vulkan_example.rs` for the executable.
+- [x] Expose only a minimal `Renderer` facade initially.
+- [x] Replace dynamic errors with operation-specific `thiserror` variants and use `eyre` for binary reporting.
+- [x] Return explicit `FrameStatus` values from frame and resize operations.
 
 Exit criteria:
 
 - The same Viking room renders as before.
-- The binary has no `ash` or `vk-mem` imports.
+- The executable has no `ash` or `vk-mem` imports or direct backend dependencies.
 - Vulkan implementation modules are private or `pub(crate)`.
 - Formatting, checks, tests, and runtime validation still pass.
 
 ### Phase 2 — Separate demo content from the engine
 
-Tasks:
+Tasks and status:
 
-- Move the Viking room, demo textures, shader selection, and rotation policy into the binary.
-- Provide library operations for mesh upload, cameras, materials, and scene rendering.
-- Compile shaders into `OUT_DIR` rather than beside source files.
-- Resolve assets relative to the owning crate or embed them deliberately; do not depend on the process working directory.
+- [x] Move the Viking room, demo textures, shader selection, camera setup, and rotation policy into the binary.
+- [x] Split the library and executable into separate workspace packages so demo-only and backend dependencies are declared independently.
+- [x] Provide engine-owned mesh, texture, material, shader, camera, transform, and scene inputs; upload them through the private `GpuScene` without exposing backend handles.
+- [x] Compile shaders into `OUT_DIR` and embed them in the executable rather than storing generated files beside the sources.
+- [x] Resolve assets relative to the owning crate or embed them deliberately; do not depend on the process working directory.
 
 Exit criteria:
 
-- Demo policy and assets are absent from the library.
-- The library can be used without the Viking room assets.
-- The example runs from a working directory other than the repository root.
+- [x] Demo policy and assets are absent from the library.
+- [x] The library can be used without the Viking room assets.
+- [x] The example runs from a working directory other than the repository root.
+- [x] Shader compilation uses `OUT_DIR`, and clean builds do not require precompiled `.spv` files in the source tree.
+
+Phase 2 is complete.
 
 ### Phase 3 — Add resource management and multiple textures
 
@@ -217,15 +234,15 @@ Revisit these only when concrete library users demonstrate the need.
 
 ## Immediate next step
 
-Run the remaining Phase 0 validation on Apple silicon with macOS 26+, a current Vulkan SDK, and KosmicKrisp: initialization, rendering, resizing, suspension where practical, failure-path unwind, and shutdown. Once that is clean, perform Phase 1 as a zero-behavior-change library extraction. Keep the first public API minimal and stabilize it using the multi-texture example in Phase 3 before adding higher-level scene or runtime abstractions.
+Phase 2 is complete: the executable owns demo content and declares no backend dependencies, the library accepts engine-owned inputs and keeps `GpuScene` private, assets are independent of the process working directory, and shaders compile into `OUT_DIR`. Start Phase 3 with typed mesh, texture, and material IDs plus resource storage, then use multiple textures to validate material descriptors and deferred destruction before adding higher-level scene or runtime abstractions.
 
 ## Validation checklist for every phase
 
 ```bash
 cargo fmt --all -- --check
-cargo check --all-targets
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
 git diff --check
 ```
 

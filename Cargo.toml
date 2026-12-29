@@ -1,21 +1,24 @@
-[package]
-name = "vulkan-playground"
-version = "0.1.0"
-edition = "2021"
+[workspace]
+members = ["crates/vulkan-playground", "crates/vulkan_example"]
+resolver = "3"
 
-[dependencies]
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
 ash = { version = "0.38", features = ["linked"] }
 ash-window = "0.13"
+eyre = "0.6"
 image = "0.25.8"
 nalgebra-glm = "0.20.0"
-simple-error = "0.3.1"
-spirv-reflect = "0.2.3"
-tobj = "4.0.3"
-winit = "0.30.12"
-vk-mem = "0.5"
-
-[build-dependencies]
 shaderc = "0.10.1"
+spirv-reflect = "0.2.3"
+thiserror = "2.0"
+tobj = "4.0.3"
+vk-mem = "0.5"
+vulkan-playground = { path = "crates/vulkan-playground" }
+winit = "0.30.12"
 
 [patch.crates-io]
 ash = { git = "ssh://git@github.com/ash-rs/ash.git", rev = "262b731dca440eba411f2abd70cbfc3c7edec0d2" }
