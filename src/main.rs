@@ -66,23 +66,19 @@ impl ApplicationHandler for Application {
                 ..
             }
             | WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => match self.vulkan_example {
-                Some(ref mut vulkan_example) => {
+            WindowEvent::Resized(size) => {
+                if let Some(ref mut vulkan_example) = self.vulkan_example {
                     let _ = vulkan_example.resize(size);
                     let _ = vulkan_example.draw_frame();
                 }
-                _ => (),
-            },
+            }
             _ => (),
         }
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        match self.vulkan_example {
-            Some(ref mut vulkan_example) => {
-                let _ = vulkan_example.draw_frame();
-            }
-            _ => (),
+        if let Some(ref mut vulkan_example) = self.vulkan_example {
+            let _ = vulkan_example.draw_frame();
         }
     }
 }

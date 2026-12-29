@@ -27,32 +27,23 @@ fn main() {
                         _ => None,
                     });
 
-            match shader_kind {
-                Some(shader_kind) => {
-                    let source = fs::read_to_string(&path).unwrap();
+            if let Some(shader_kind) = shader_kind {
+                let source = fs::read_to_string(&path).unwrap();
 
-                    let binary_result = compiler
-                        .compile_into_spirv(
-                            &source,
-                            shader_kind,
-                            path.to_str().unwrap(),
-                            "main",
-                            None,
-                        )
-                        .unwrap();
+                let binary_result = compiler
+                    .compile_into_spirv(&source, shader_kind, path.to_str().unwrap(), "main", None)
+                    .unwrap();
 
-                    let path_without_ext = path.with_extension("");
-                    let file_name = path_without_ext.file_name().unwrap().to_str().unwrap();
-                    let mut new_path = path.parent().unwrap().to_owned();
-                    new_path.push(format!(
-                        "{}_{}.spv",
-                        file_name,
-                        shader_kind_to_ext(shader_kind).unwrap()
-                    ));
+                let path_without_ext = path.with_extension("");
+                let file_name = path_without_ext.file_name().unwrap().to_str().unwrap();
+                let mut new_path = path.parent().unwrap().to_owned();
+                new_path.push(format!(
+                    "{}_{}.spv",
+                    file_name,
+                    shader_kind_to_ext(shader_kind).unwrap()
+                ));
 
-                    fs::write(new_path, binary_result.as_binary_u8()).unwrap();
-                }
-                None => (),
+                fs::write(new_path, binary_result.as_binary_u8()).unwrap();
             }
         }
     }

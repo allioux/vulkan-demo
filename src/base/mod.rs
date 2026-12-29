@@ -1,5 +1,5 @@
+use std::error::Error;
 use std::sync::Arc;
-use std::{error::Error, ffi};
 
 use ash::khr::get_physical_device_properties2;
 use ash::prelude::VkResult;
@@ -9,10 +9,15 @@ use winit::dpi::PhysicalSize;
 use winit::{raw_window_handle::HasDisplayHandle, window::Window};
 
 pub use device_data::DeviceData;
+pub use image::{Image, ImageDescriptor, ImageView};
 pub use surface_data::SurfaceData;
 pub use swapchain_data::SwapchainData;
 
+use crate::base::buffer::Buffer;
+
+pub mod buffer;
 mod device_data;
+mod image;
 mod surface_data;
 mod swapchain_data;
 
@@ -22,17 +27,8 @@ pub struct PipelineDescriptor<'a> {
     pub shader_stages_info: &'a [vk::PipelineShaderStageCreateInfo<'a>],
 }
 
-pub struct ImageDescriptor {
-    pub extent: vk::Extent3D,
-    pub format: vk::Format,
-    pub tiling: vk::ImageTiling,
-    pub usage: vk::ImageUsageFlags,
-    pub properties: vk::MemoryPropertyFlags,
-}
-
 #[derive(Default)]
 pub struct TransitionImageLayoutDesc {
-    pub format: vk::Format,
     pub old_layout: vk::ImageLayout,
     pub new_layout: vk::ImageLayout,
     pub src_access_mask: vk::AccessFlags,
@@ -43,7 +39,6 @@ pub struct TransitionImageLayoutDesc {
 
 impl TransitionImageLayoutDesc {
     pub fn from_layouts(
-        format: vk::Format,
         old_layout: vk::ImageLayout,
         new_layout: vk::ImageLayout,
     ) -> Result<TransitionImageLayoutDesc, Box<dyn Error>> {
@@ -51,7 +46,6 @@ impl TransitionImageLayoutDesc {
             && new_layout == vk::ImageLayout::TRANSFER_DST_OPTIMAL
         {
             Ok(TransitionImageLayoutDesc {
-                format,
                 old_layout,
                 new_layout,
                 dst_access_mask: vk::AccessFlags::TRANSFER_WRITE,
@@ -63,7 +57,6 @@ impl TransitionImageLayoutDesc {
             && new_layout == vk::ImageLayout::READ_ONLY_OPTIMAL
         {
             Ok(TransitionImageLayoutDesc {
-                format,
                 old_layout,
                 new_layout,
                 src_access_mask: vk::AccessFlags::TRANSFER_WRITE,
@@ -75,7 +68,6 @@ impl TransitionImageLayoutDesc {
             && new_layout == vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
         {
             Ok(TransitionImageLayoutDesc {
-                format,
                 old_layout,
                 new_layout,
                 dst_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
@@ -87,7 +79,6 @@ impl TransitionImageLayoutDesc {
             && new_layout == vk::ImageLayout::PRESENT_SRC_KHR
         {
             Ok(TransitionImageLayoutDesc {
-                format,
                 old_layout,
                 new_layout,
                 src_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
@@ -95,16 +86,29 @@ impl TransitionImageLayoutDesc {
                 dst_stage_mask: vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                 ..Default::default()
             })
+        } else if old_layout == vk::ImageLayout::UNDEFINED
+            && new_layout == vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        {
+            Ok(TransitionImageLayoutDesc {
+                old_layout,
+                new_layout,
+                src_access_mask: vk::AccessFlags::empty(),
+                dst_access_mask: vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                src_stage_mask: vk::PipelineStageFlags::TOP_OF_PIPE,
+                dst_stage_mask: vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+            })
         } else {
             Err("Image layout transition not supported.".into())
         }
     }
 }
 
+// Fields drop in declaration order: the view is destroyed before the image.
 struct DepthBufferingData {
-    depth_image: vk::Image,
-    depth_image_memory: vk::DeviceMemory,
-    depth_image_view: vk::ImageView,
+    depth_image_view: ImageView,
+    _depth_image: Image, // Held only for its Drop implementation.
 }
 
 pub struct Base {
@@ -113,7 +117,7 @@ pub struct Base {
     pub device_data: DeviceData,
     pub present_queue: vk::Queue,
     pub swapchain_data: SwapchainData,
-    pub depth_buffering_data: Option<DepthBufferingData>,
+    depth_buffering_data: Option<DepthBufferingData>,
 }
 
 impl Base {
@@ -123,9 +127,7 @@ impl Base {
                 vk::ApplicationInfo::default().api_version(vk::make_api_version(0, 1, 2, 283));
 
             let layers_names_raw = if cfg!(debug_assertions) {
-                let layer_names = [ffi::CStr::from_bytes_with_nul_unchecked(
-                    b"VK_LAYER_KHRONOS_validation\0",
-                )];
+                let layer_names = [c"VK_LAYER_KHRONOS_validation"];
 
                 layer_names
                     .iter()
@@ -174,7 +176,7 @@ impl Base {
                 width: window_size.width,
             };
 
-            let device_data = DeviceData::new(&instance, *surface, &surface_extension, extent)?;
+            let device_data = DeviceData::new(&instance, *surface, surface_extension, extent)?;
 
             let DeviceData {
                 ref device,
@@ -185,13 +187,13 @@ impl Base {
                 ..
             } = device_data;
 
-            let present_queue = device.get_device_queue(*queue_family_index as u32, 0);
+            let present_queue = device.get_device_queue(*queue_family_index, 0);
 
             let swapchain_data = SwapchainData::new(
                 &instance,
                 &device_data,
                 physical_device,
-                &surface_extension,
+                surface_extension,
                 *surface,
                 surface_extent,
                 surface_format_khr,
@@ -208,41 +210,29 @@ impl Base {
         }
     }
 
-    fn cleanup_depth_buffering(&self) {
-        let device = &self.device_data.device;
-        match &self.depth_buffering_data {
-            Some(data) => unsafe {
-                device.destroy_image_view(data.depth_image_view, None);
-                device.destroy_image(data.depth_image, None);
-                device.free_memory(data.depth_image_memory, None);
-            },
-            None => (),
-        }
+    fn cleanup_depth_buffering(&mut self) {
+        drop(self.depth_buffering_data.take());
     }
 
-    // Recreate the depth buffering data if enable is true even if it was already created. 
-    // Used when the swapchain is resized and the depth buffering data has to be recreated. 
-    pub fn enable_depth_buffering(&mut self, enable: bool) -> Result<(), Box<dyn Error>> {
+    // Recreate the depth buffering data if enable is true even if it was already created.
+    // Used when the swapchain is resized and the depth buffering data has to be recreated.
+    pub fn enable_depth_buffering(
+        &mut self,
+        enable: bool,
+        command_pool: vk::CommandPool,
+    ) -> Result<(), Box<dyn Error>> {
         self.cleanup_depth_buffering();
 
         if enable {
-            let (depth_image, depth_image_view, depth_image_memory) = self.create_depth_image()?;
-            let depth_buffering_data = DepthBufferingData {
-                depth_image,
-                depth_image_memory,
-                depth_image_view,
-            };
-            self.depth_buffering_data = Some(depth_buffering_data);
-            Ok(())
-        } else {
-            self.depth_buffering_data = None;
-            Ok(())
+            self.depth_buffering_data = Some(self.create_depth_image(command_pool)?);
         }
+        Ok(())
     }
 
     pub fn recreate_swapchain(
         &mut self,
         window_size: Option<PhysicalSize<u32>>,
+        command_pool: vk::CommandPool,
     ) -> Result<(), Box<dyn Error>> {
         unsafe {
             let _ = self.device_data.device.device_wait_idle();
@@ -271,7 +261,7 @@ impl Base {
 
             self.device_data.surface_extent = surface_extent;
 
-            self.enable_depth_buffering(self.depth_buffering_data.is_some())?;
+            self.enable_depth_buffering(self.depth_buffering_data.is_some(), command_pool)?;
 
             self.swapchain_data = SwapchainData::new(
                 &self.instance,
@@ -298,6 +288,8 @@ impl Base {
         }
     }
 
+    // These arguments are distinct Vulkan handles used directly by the recording commands.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_command_buffer(
         &self,
         command_buffer: vk::CommandBuffer,
@@ -355,7 +347,7 @@ impl Base {
 
             let depth_attachment = self.depth_buffering_data.as_ref().map(|data| {
                 vk::RenderingAttachmentInfo::default()
-                    .image_view(data.depth_image_view)
+                    .image_view(data.depth_image_view.view)
                     .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
                     .load_op(vk::AttachmentLoadOp::CLEAR)
                     .store_op(vk::AttachmentStoreOp::DONT_CARE)
@@ -380,14 +372,14 @@ impl Base {
             let rendering_info = depth_attachment
                 .as_ref()
                 .map_or(rendering_info, |depth_attachment| {
-                    rendering_info.depth_attachment(&depth_attachment)
+                    rendering_info.depth_attachment(depth_attachment)
                 });
 
             self.transition_image_layout(
                 command_buffer,
                 image,
+                vk::ImageAspectFlags::COLOR,
                 TransitionImageLayoutDesc::from_layouts(
-                    vk::Format::R8G8B8A8_SRGB,
                     vk::ImageLayout::UNDEFINED,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                 )?,
@@ -409,8 +401,8 @@ impl Base {
             self.transition_image_layout(
                 command_buffer,
                 image,
+                vk::ImageAspectFlags::COLOR,
                 TransitionImageLayoutDesc::from_layouts(
-                    vk::Format::R8G8B8A8_SRGB,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     vk::ImageLayout::PRESENT_SRC_KHR,
                 )?,
@@ -490,7 +482,7 @@ impl Base {
                 .stencil_test_enable(false);
 
             let pipeline_info = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&pipeline_desc.shader_stages_info)
+                .stages(pipeline_desc.shader_stages_info)
                 .vertex_input_state(&pipeline_desc.vertex_input_info)
                 .input_assembly_state(&input_assembly_info)
                 .viewport_state(&viewport_state_info)
@@ -515,80 +507,9 @@ impl Base {
         }
     }
 
-    pub fn create_buffer(
-        &self,
-        size: vk::DeviceSize,
-        usage: vk::BufferUsageFlags,
-        properties: vk::MemoryPropertyFlags,
-    ) -> Result<(vk::Buffer, vk::DeviceMemory, vk::MemoryRequirements), Box<dyn Error>> {
-        unsafe {
-            let device = &self.device_data.device;
-
-            let buffer_info = vk::BufferCreateInfo::default()
-                .size(size as u64)
-                .usage(usage)
-                .sharing_mode(vk::SharingMode::EXCLUSIVE);
-
-            let buffer = device.create_buffer(&buffer_info, None)?;
-
-            let memory_requirements = device.get_buffer_memory_requirements(buffer);
-
-            let memory_type_index =
-                self.find_memory_type(memory_requirements.memory_type_bits, properties)?;
-
-            let memory_alloc_info = vk::MemoryAllocateInfo::default()
-                .allocation_size(memory_requirements.size)
-                .memory_type_index(memory_type_index);
-
-            let buffer_memory = device.allocate_memory(&memory_alloc_info, None)?;
-            device.bind_buffer_memory(buffer, buffer_memory, 0)?;
-
-            Ok((buffer, buffer_memory, memory_requirements))
-        }
-    }
-
-    pub fn create_image(
-        &self,
-        image_descriptor: ImageDescriptor,
-    ) -> Result<(vk::Image, vk::DeviceMemory, vk::MemoryRequirements), Box<dyn Error>> {
-        unsafe {
-            let device = &self.device_data.device;
-
-            let ImageDescriptor {
-                extent,
-                tiling,
-                format,
-                usage,
-                properties,
-            } = image_descriptor;
-
-            let image_info = vk::ImageCreateInfo::default()
-                .image_type(vk::ImageType::TYPE_2D)
-                .extent(extent)
-                .mip_levels(1)
-                .array_layers(1)
-                .format(format)
-                .tiling(tiling)
-                .initial_layout(vk::ImageLayout::UNDEFINED)
-                .usage(usage)
-                .sharing_mode(vk::SharingMode::EXCLUSIVE)
-                .samples(vk::SampleCountFlags::TYPE_1);
-
-            let image = device.create_image(&image_info, None)?;
-
-            let memory_requirements = device.get_image_memory_requirements(image);
-
-            let allocate_info = vk::MemoryAllocateInfo::default()
-                .allocation_size(memory_requirements.size)
-                .memory_type_index(
-                    self.find_memory_type(memory_requirements.memory_type_bits, properties)?,
-                );
-
-            let image_memory = device.allocate_memory(&allocate_info, None)?;
-            device.bind_image_memory(image, image_memory, 0)?;
-
-            Ok((image, image_memory, memory_requirements))
-        }
+    pub fn create_image(&self, image_descriptor: ImageDescriptor) -> Result<Image, Box<dyn Error>> {
+        let allocator = self.device_data.allocator()?;
+        Image::new(Arc::clone(allocator), image_descriptor)
     }
 
     pub fn create_and_populate_buffer<T>(
@@ -596,40 +517,35 @@ impl Base {
         command_pool: vk::CommandPool,
         usage: vk::BufferUsageFlags,
         src: Vec<T>,
-    ) -> Result<(vk::Buffer, vk::DeviceMemory), Box<dyn Error>> {
+    ) -> Result<Buffer, Box<dyn Error>> {
         unsafe {
-            let device = &self.device_data.device;
+            let allocator = self.device_data.allocator()?;
 
             let buffer_size = (src.len() * size_of::<T>()) as u64;
 
-            let (staging_buffer, staging_buffer_memory, _) = self.create_buffer(
+            let mut staging_buffer = Buffer::new(
+                Arc::clone(allocator),
                 buffer_size,
                 vk::BufferUsageFlags::TRANSFER_SRC,
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             )?;
 
-            let dst = device.map_memory(
-                staging_buffer_memory,
-                0,
-                buffer_size,
-                vk::MemoryMapFlags::empty(),
-            )?;
+            let dst = staging_buffer.map_memory::<T>()?;
 
             std::ptr::copy_nonoverlapping(src.as_ptr(), dst.cast(), src.len());
 
-            device.unmap_memory(staging_buffer_memory);
+            staging_buffer.unmap_memory();
 
-            let (buffer, buffer_memory, _) = self.create_buffer(
+            let buffer = Buffer::new(
+                Arc::clone(allocator),
                 buffer_size,
                 vk::BufferUsageFlags::TRANSFER_DST | usage,
                 vk::MemoryPropertyFlags::DEVICE_LOCAL,
             )?;
 
-            self.copy_buffer(command_pool, staging_buffer, buffer, buffer_size)?;
-            device.destroy_buffer(staging_buffer, None);
-            device.free_memory(staging_buffer_memory, None);
+            self.copy_buffer(command_pool, &staging_buffer, &buffer, buffer_size)?;
 
-            Ok((buffer, buffer_memory))
+            Ok(buffer)
         }
     }
 
@@ -679,8 +595,8 @@ impl Base {
     pub fn copy_buffer(
         &self,
         command_pool: vk::CommandPool,
-        src_buffer: vk::Buffer,
-        dst_buffer: vk::Buffer,
+        src_buffer: &Buffer,
+        dst_buffer: &Buffer,
         size: vk::DeviceSize,
     ) -> VkResult<()> {
         unsafe {
@@ -693,8 +609,8 @@ impl Base {
 
             self.device_data.device.cmd_copy_buffer(
                 command_buffer,
-                src_buffer,
-                dst_buffer,
+                src_buffer.buffer,
+                dst_buffer.buffer,
                 &[region],
             );
 
@@ -706,8 +622,9 @@ impl Base {
         &self,
         command_buffer: vk::CommandBuffer,
         image: vk::Image,
+        aspect_mask: vk::ImageAspectFlags,
         transition_image_layout_desc: TransitionImageLayoutDesc,
-    ) -> () {
+    ) {
         let TransitionImageLayoutDesc {
             old_layout,
             new_layout,
@@ -719,14 +636,13 @@ impl Base {
         } = transition_image_layout_desc;
 
         let subresource_range = vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .aspect_mask(aspect_mask)
             .base_mip_level(0)
             .level_count(1)
             .base_array_layer(0)
             .layer_count(1);
 
         let image_memory_barrier = vk::ImageMemoryBarrier::default()
-            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
             .old_layout(old_layout)
             .new_layout(new_layout)
             .src_access_mask(src_access_mask)
@@ -750,7 +666,7 @@ impl Base {
     pub fn copy_buffer_to_image(
         &self,
         command_pool: vk::CommandPool,
-        buffer: vk::Buffer,
+        buffer: &Buffer,
         image: vk::Image,
         image_extent: vk::Extent3D,
     ) -> VkResult<()> {
@@ -773,7 +689,7 @@ impl Base {
         unsafe {
             self.device_data.device.cmd_copy_buffer_to_image(
                 command_buffer,
-                buffer,
+                buffer.buffer,
                 image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &[region],
@@ -781,28 +697,6 @@ impl Base {
         }
 
         self.end_single_time_commands(command_pool, command_buffer)
-    }
-
-    pub fn find_memory_type(
-        &self,
-        type_filter: u32,
-        properties: vk::MemoryPropertyFlags,
-    ) -> Result<u32, String> {
-        unsafe {
-            let memory_properties = self
-                .instance
-                .get_physical_device_memory_properties(self.device_data.physical_device);
-
-            for i in 0..memory_properties.memory_type_count {
-                if ((type_filter & (1 << i)) != 0)
-                    && (memory_properties.memory_types[i as usize].property_flags & properties)
-                        == properties
-                {
-                    return Ok(i);
-                }
-            }
-            Err("Failed to find an appropriate memory type.".to_string())
-        }
     }
 
     pub fn find_supported_format(
@@ -818,17 +712,17 @@ impl Base {
                     candidate,
                 );
 
-                if tiling == vk::ImageTiling::LINEAR
-                    && (props.linear_tiling_features & features) == features
-                {
-                    return Ok(candidate);
-                } else if tiling == vk::ImageTiling::OPTIMAL
-                    && (props.optimal_tiling_features & features) == features
-                {
+                let supported_features = match tiling {
+                    vk::ImageTiling::LINEAR => props.linear_tiling_features,
+                    vk::ImageTiling::OPTIMAL => props.optimal_tiling_features,
+                    _ => continue,
+                };
+
+                if supported_features & features == features {
                     return Ok(candidate);
                 }
             }
-            bail!("Failed to find a supported format.")
+            bail!("Failed to find a supported format.");
         }
     }
 
@@ -845,15 +739,12 @@ impl Base {
         )
     }
 
-    pub fn has_stencil_component(format: vk::Format) -> bool {
-        format == vk::Format::D32_SFLOAT_S8_UINT || format == vk::Format::D24_UNORM_S8_UINT
-    }
-
-    pub fn create_depth_image(
+    fn create_depth_image(
         &self,
-    ) -> Result<(vk::Image, vk::ImageView, vk::DeviceMemory), Box<dyn Error>> {
+        command_pool: vk::CommandPool,
+    ) -> Result<DepthBufferingData, Box<dyn Error>> {
         let depth_format = self.find_depth_format()?;
-        let (depth_image, depth_image_memory, _) = self.create_image(ImageDescriptor {
+        let depth_image = self.create_image(ImageDescriptor {
             extent: self.device_data.surface_extent.into(),
             format: depth_format,
             tiling: vk::ImageTiling::OPTIMAL,
@@ -861,13 +752,32 @@ impl Base {
             usage: vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
         })?;
 
-        let depth_image_view = self.device_data.create_image_view(
-            depth_image,
+        let aspect_mask = if depth_format == vk::Format::D32_SFLOAT_S8_UINT
+            || depth_format == vk::Format::D24_UNORM_S8_UINT
+        {
+            vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL
+        } else {
+            vk::ImageAspectFlags::DEPTH
+        };
+        let transition = TransitionImageLayoutDesc::from_layouts(
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        )?;
+        let command_buffer = self.begin_single_time_commands(command_pool)?;
+        self.transition_image_layout(command_buffer, depth_image.image, aspect_mask, transition);
+        self.end_single_time_commands(command_pool, command_buffer)?;
+
+        let depth_image_view = ImageView::new(
+            &self.device_data.device,
+            depth_image.image,
             depth_format,
-            vk::ImageAspectFlags::DEPTH,
+            aspect_mask,
         )?;
 
-        Ok((depth_image, depth_image_view, depth_image_memory))
+        Ok(DepthBufferingData {
+            depth_image_view,
+            _depth_image: depth_image,
+        })
     }
 }
 
@@ -879,6 +789,12 @@ impl Drop for Base {
             self.surface_data
                 .surface_extension
                 .destroy_surface(self.surface_data.surface, None);
+            // All buffer and image owners must have been dropped before Base.
+            // Taking the Option prevents DeviceData from dropping the Arc again.
+            if let Some(allocator) = self.device_data.allocator.take() {
+                debug_assert_eq!(Arc::strong_count(&allocator), 1);
+                drop(allocator);
+            }
             self.device_data.device.destroy_device(None);
             self.instance.destroy_instance(None);
         }

@@ -19,11 +19,11 @@ impl SurfaceData {
         window: &Window,
     ) -> Result<SurfaceData, Box<dyn Error>> {
         unsafe {
-            let surface_extension = surface::Instance::new(&entry, &instance);
+            let surface_extension = surface::Instance::new(entry, instance);
 
             let surface = ash_window::create_surface(
-                &entry,
-                &instance,
+                entry,
+                instance,
                 window.display_handle()?.as_raw(),
                 window.window_handle()?.as_raw(),
                 None,

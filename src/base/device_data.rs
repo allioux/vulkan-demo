@@ -1,10 +1,12 @@
 use std::error::Error;
+use std::sync::Arc;
 
 use ash::khr::{self};
 use ash::prelude::VkResult;
 use ash::{vk, Device, Instance};
 
 pub struct DeviceData {
+    pub allocator: Option<Arc<vk_mem::Allocator>>,
     pub device: Device,
     pub physical_device: vk::PhysicalDevice,
     pub queue_family_index: u32,
@@ -59,7 +61,7 @@ impl DeviceData {
                 khr::depth_stencil_resolve::NAME.as_ptr(),
                 khr::dynamic_rendering::NAME.as_ptr(),
                 khr::synchronization2::NAME.as_ptr(),
-                #[cfg(any(target_os = "macos"))]
+                #[cfg(target_os = "macos")]
                 ash::khr::portability_subset::NAME.as_ptr(),
             ];
 
@@ -84,12 +86,18 @@ impl DeviceData {
 
             let device = instance.create_device(physical_device, &device_create_info, None)?;
 
-            let dynamic_rendering_khr = khr::dynamic_rendering::Device::new(&instance, &device);
+            let allocator = vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
+                instance,
+                &device,
+                physical_device,
+            ))?;
+
+            let dynamic_rendering_khr = khr::dynamic_rendering::Device::new(instance, &device);
 
             let surface_formats =
                 surface_extension.get_physical_device_surface_formats(physical_device, surface)?;
 
-            let default_format = surface_formats[0].clone();
+            let default_format = surface_formats[0];
 
             let surface_format_khr: vk::SurfaceFormatKHR = *surface_formats
                 .into_iter()
@@ -112,6 +120,7 @@ impl DeviceData {
             Ok(DeviceData {
                 device,
                 physical_device,
+                allocator: Some(Arc::new(allocator)),
                 queue_family_index: queue_family_index as u32,
                 surface_extent,
                 surface_format_khr,
@@ -120,25 +129,18 @@ impl DeviceData {
         }
     }
 
+    pub fn allocator(&self) -> Result<&Arc<vk_mem::Allocator>, &'static str> {
+        self.allocator
+            .as_ref()
+            .ok_or("VMA allocator is no longer available")
+    }
+
     pub fn create_image_view(
         &self,
         image: vk::Image,
         format: vk::Format,
         aspect_flags: vk::ImageAspectFlags,
     ) -> VkResult<vk::ImageView> {
-        let subresource_range = vk::ImageSubresourceRange::default()
-            .aspect_mask(aspect_flags)
-            .base_mip_level(0)
-            .level_count(1)
-            .base_array_layer(0)
-            .layer_count(1);
-
-        let image_view_info = vk::ImageViewCreateInfo::default()
-            .image(image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(format)
-            .subresource_range(subresource_range);
-
-        unsafe { self.device.create_image_view(&image_view_info, None) }
+        super::image::create_image_view(&self.device, image, format, aspect_flags)
     }
 }

@@ -11,8 +11,10 @@ use nalgebra_glm::{vec2, vec3, Mat4, Vec2, Vec3};
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
+use crate::base::buffer::Buffer;
 use crate::base::{
-    Base, DeviceData, ImageDescriptor, PipelineDescriptor, TransitionImageLayoutDesc,
+    Base, DeviceData, Image, ImageDescriptor, ImageView, PipelineDescriptor,
+    TransitionImageLayoutDesc,
 };
 
 #[repr(C)]
@@ -60,7 +62,6 @@ struct UniformBufferObject {
 }
 
 pub struct VulkanExample {
-    base: Base,
     vert_module: vk::ShaderModule,
     frag_module: vk::ShaderModule,
     pipeline_layout: vk::PipelineLayout,
@@ -72,22 +73,21 @@ pub struct VulkanExample {
     in_flight_fences: Vec<vk::Fence>,
     in_flight_frames: u32,
     current_frame: u32,
-    vertex_buffer: vk::Buffer,
-    vertex_buffer_memory: vk::DeviceMemory,
-    index_buffer: vk::Buffer,
-    index_buffer_memory: vk::DeviceMemory,
+    vertex_buffer: Buffer,
+    index_buffer: Buffer,
     index_count: u32,
-    uniform_buffers: Vec<vk::Buffer>,
-    uniform_buffers_memory: Vec<vk::DeviceMemory>,
+    uniform_buffers: Vec<Buffer>,
     uniform_buffers_mapped: Vec<Align<UniformBufferObject>>,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
     descriptor_sets: Vec<vk::DescriptorSet>,
-    texture_image: vk::Image,
-    texture_image_memory: vk::DeviceMemory,
-    texture_image_view: vk::ImageView,
+    // Held for RAII; declaration order destroys the view before the image.
+    _texture_image_view: ImageView,
+    _texture_image: Image,
     sampler: vk::Sampler,
     instant: Instant,
+    // Keep Base last so GPU resources are dropped before allocator/device shutdown.
+    base: Base,
 }
 
 impl VulkanExample {
@@ -101,6 +101,29 @@ impl VulkanExample {
         }
     }
 
+    fn create_render_finished_semaphores(
+        base: &Base,
+    ) -> Result<Vec<vk::Semaphore>, Box<dyn Error>> {
+        let device = &base.device_data.device;
+        let semaphore_info = vk::SemaphoreCreateInfo::default();
+        let image_count = base.swapchain_data.images.len();
+        let mut semaphores = Vec::with_capacity(image_count);
+
+        for _ in 0..image_count {
+            match unsafe { device.create_semaphore(&semaphore_info, None) } {
+                Ok(semaphore) => semaphores.push(semaphore),
+                Err(error) => {
+                    for semaphore in semaphores {
+                        unsafe { device.destroy_semaphore(semaphore, None) };
+                    }
+                    return Err(Box::new(error));
+                }
+            }
+        }
+
+        Ok(semaphores)
+    }
+
     pub fn new(window: Arc<Window>) -> Result<VulkanExample, Box<dyn Error>> {
         let texture_path = "textures/viking_room.png";
         let model_path = "models/viking_room.obj";
@@ -109,16 +132,31 @@ impl VulkanExample {
 
         let (vertices, indices) = Self::load_model(model_path);
 
-        unsafe {
-            let mut base = Base::new(window)?;
-            base.enable_depth_buffering(true)?;
+        let mut base = Base::new(window)?;
+        let allocator = Arc::clone(base.device_data.allocator()?);
 
-            let DeviceData {
-                ref device,
-                queue_family_index,
-                ..
-            } = base.device_data;
-
+        let (
+            vert_module,
+            frag_module,
+            pipeline_layout,
+            pipeline,
+            command_pool,
+            command_buffers,
+            image_available_semaphores,
+            render_finished_semaphores,
+            in_flight_fences,
+            uniform_buffers,
+            uniform_buffers_mapped,
+            descriptor_pool,
+            descriptor_set_layout,
+            descriptor_sets,
+            texture_image,
+            texture_image_view,
+            sampler,
+            vertex_buffer,
+            index_buffer,
+            index_count,
+        ) = unsafe {
             let mut vert_shader = std::fs::File::open("shaders/shader_vert.spv").unwrap();
             let mut frag_shader = std::fs::File::open("shaders/shader_frag.spv").unwrap();
 
@@ -157,43 +195,44 @@ impl VulkanExample {
 
             let buffer_size = size_of::<UniformBufferObject>() as u64;
             let mut uniform_buffers = vec![];
-            let mut uniform_buffers_memory = vec![];
             let mut uniform_buffers_mapped: Vec<Align<UniformBufferObject>> = vec![];
             for _ in 0..in_flight_frames {
-                let (buffer, buffer_memory, memory_requirements) = base.create_buffer(
+                let mut buffer = Buffer::new(
+                    Arc::clone(&allocator),
                     buffer_size,
                     vk::BufferUsageFlags::UNIFORM_BUFFER,
                     vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
                 )?;
-                uniform_buffers.push(buffer);
-                uniform_buffers_memory.push(buffer_memory);
-                let ptr = base.device_data.device.map_memory(
-                    buffer_memory,
-                    0,
-                    buffer_size,
-                    vk::MemoryMapFlags::empty(),
-                )?;
                 uniform_buffers_mapped.push(Align::new(
-                    ptr,
+                    buffer.map_memory()?,
                     align_of::<UniformBufferObject>() as u64,
-                    memory_requirements.size,
+                    allocator.get_allocation_info(&buffer.allocation).size,
                 ));
+                uniform_buffers.push(buffer);
             }
 
             // COMMAND POOL
 
             let command_pool_info = vk::CommandPoolCreateInfo::default()
                 .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
-                .queue_family_index(queue_family_index);
+                .queue_family_index(base.device_data.queue_family_index);
 
-            let command_pool = device.create_command_pool(&command_pool_info, None)?;
+            let command_pool = base
+                .device_data
+                .device
+                .create_command_pool(&command_pool_info, None)?;
 
             let allocate_info = vk::CommandBufferAllocateInfo::default()
                 .command_pool(command_pool)
                 .level(vk::CommandBufferLevel::PRIMARY)
                 .command_buffer_count(in_flight_frames);
 
-            let command_buffers = device.allocate_command_buffers(&allocate_info)?;
+            let command_buffers = base
+                .device_data
+                .device
+                .allocate_command_buffers(&allocate_info)?;
+
+            base.enable_depth_buffering(true, command_pool)?;
 
             // TEXTURE IMAGE
 
@@ -207,24 +246,19 @@ impl VulkanExample {
             };
             let buffer_size = (height * width * 4 * size_of::<u8>() as u32) as u64;
 
-            let (staging_buffer, staging_buffer_memory, _) = base.create_buffer(
+            let mut staging_buffer = Buffer::new(
+                Arc::clone(&allocator),
                 buffer_size,
                 vk::BufferUsageFlags::TRANSFER_SRC,
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             )?;
 
-            let ptr = device.map_memory(
-                staging_buffer_memory,
-                0,
-                buffer_size,
-                vk::MemoryMapFlags::empty(),
-            )?;
+            let ptr = staging_buffer.map_memory()?;
 
             let mut image_slice = Align::new(ptr, align_of::<u8>() as u64, buffer_size);
             image_slice.copy_from_slice(image_data.as_bytes());
-            device.unmap_memory(staging_buffer_memory);
 
-            let (texture_image, texture_image_memory, _) = base.create_image(ImageDescriptor {
+            let texture_image = base.create_image(ImageDescriptor {
                 extent: image_extent,
                 format: vk::Format::R8G8B8A8_SRGB,
                 tiling: vk::ImageTiling::OPTIMAL,
@@ -235,36 +269,42 @@ impl VulkanExample {
             let command_buffer = base.begin_single_time_commands(command_pool)?;
             base.transition_image_layout(
                 command_buffer,
-                texture_image,
+                texture_image.image,
+                vk::ImageAspectFlags::COLOR,
                 TransitionImageLayoutDesc::from_layouts(
-                    vk::Format::R8G8B8A8_SRGB,
                     vk::ImageLayout::UNDEFINED,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 )?,
             );
             base.end_single_time_commands(command_pool, command_buffer)?;
 
-            base.copy_buffer_to_image(command_pool, staging_buffer, texture_image, image_extent)?;
+            base.copy_buffer_to_image(
+                command_pool,
+                &staging_buffer,
+                texture_image.image,
+                image_extent,
+            )?;
+
+            staging_buffer.unmap_memory();
+            drop(staging_buffer);
 
             let command_buffer = base.begin_single_time_commands(command_pool)?;
             base.transition_image_layout(
                 command_buffer,
-                texture_image,
+                texture_image.image,
+                vk::ImageAspectFlags::COLOR,
                 TransitionImageLayoutDesc::from_layouts(
-                    vk::Format::R8G8B8A8_SRGB,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::ImageLayout::READ_ONLY_OPTIMAL,
                 )?,
             );
             base.end_single_time_commands(command_pool, command_buffer)?;
 
-            device.destroy_buffer(staging_buffer, None);
-            device.free_memory(staging_buffer_memory, None);
-
             // IMAGE VIEW
 
-            let texture_image_view = base.device_data.create_image_view(
-                texture_image,
+            let texture_image_view = ImageView::new(
+                &base.device_data.device,
+                texture_image.image,
                 vk::Format::R8G8B8A8_SRGB,
                 vk::ImageAspectFlags::COLOR,
             )?;
@@ -292,7 +332,10 @@ impl VulkanExample {
                 .min_lod(0.0)
                 .max_lod(0.0);
 
-            let sampler = device.create_sampler(&sampler_info, None)?;
+            let sampler = base
+                .device_data
+                .device
+                .create_sampler(&sampler_info, None)?;
 
             // DESCRIPTOR POOL
 
@@ -310,7 +353,10 @@ impl VulkanExample {
                 .pool_sizes(&pool_sizes)
                 .max_sets(in_flight_frames);
 
-            let descriptor_pool = device.create_descriptor_pool(&pool_info, None)?;
+            let descriptor_pool = base
+                .device_data
+                .device
+                .create_descriptor_pool(&pool_info, None)?;
 
             // DESCRIPTOR SET LAYOUT
 
@@ -342,11 +388,14 @@ impl VulkanExample {
                 .descriptor_pool(descriptor_pool)
                 .set_layouts(&layouts);
 
-            let descriptor_sets = device.allocate_descriptor_sets(&descriptor_set_allocate_info)?;
+            let descriptor_sets = base
+                .device_data
+                .device
+                .allocate_descriptor_sets(&descriptor_set_allocate_info)?;
 
             for i in 0..in_flight_frames {
                 let ubo_info = vk::DescriptorBufferInfo::default()
-                    .buffer(uniform_buffers[i as usize])
+                    .buffer(uniform_buffers[i as usize].buffer)
                     .offset(0)
                     .range(size_of::<UniformBufferObject>() as u64);
 
@@ -360,7 +409,7 @@ impl VulkanExample {
 
                 let image_info = vk::DescriptorImageInfo::default()
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                    .image_view(texture_image_view)
+                    .image_view(texture_image_view.view)
                     .sampler(sampler);
 
                 let image_descriptor_write = vk::WriteDescriptorSet::default()
@@ -373,7 +422,9 @@ impl VulkanExample {
 
                 let descriptor_writes = [ubo_descriptor_write, image_descriptor_write];
 
-                device.update_descriptor_sets(&descriptor_writes, &[]);
+                base.device_data
+                    .device
+                    .update_descriptor_sets(&descriptor_writes, &[]);
             }
 
             // PIPELINE
@@ -381,7 +432,10 @@ impl VulkanExample {
             let pipeline_layout_info = vk::PipelineLayoutCreateInfo::default()
                 .set_layouts(std::slice::from_ref(&descriptor_set_layout));
 
-            let pipeline_layout = device.create_pipeline_layout(&pipeline_layout_info, None)?;
+            let pipeline_layout = base
+                .device_data
+                .device
+                .create_pipeline_layout(&pipeline_layout_info, None)?;
 
             let pipeline = base.create_pipeline(&PipelineDescriptor {
                 pipeline_layout,
@@ -391,7 +445,7 @@ impl VulkanExample {
 
             // VERTEX & INDEX BUFFERS
 
-            let (vertex_buffer, vertex_buffer_memory) = base.create_and_populate_buffer(
+            let vertex_buffer = base.create_and_populate_buffer(
                 command_pool,
                 vk::BufferUsageFlags::VERTEX_BUFFER,
                 vertices,
@@ -399,7 +453,7 @@ impl VulkanExample {
 
             let index_count = indices.len() as u32;
 
-            let (index_buffer, index_buffer_memory) = base.create_and_populate_buffer(
+            let index_buffer = base.create_and_populate_buffer(
                 command_pool,
                 vk::BufferUsageFlags::INDEX_BUFFER,
                 indices,
@@ -411,48 +465,70 @@ impl VulkanExample {
             let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
 
             let mut image_available_semaphores = vec![];
-            let mut render_finished_semaphores = vec![];
             let mut in_flight_fences = vec![];
 
             for _ in 0..in_flight_frames {
-                image_available_semaphores.push(device.create_semaphore(&semaphore_info, None)?);
+                image_available_semaphores.push(
+                    base.device_data
+                        .device
+                        .create_semaphore(&semaphore_info, None)?,
+                );
 
-                render_finished_semaphores.push(device.create_semaphore(&semaphore_info, None)?);
-
-                in_flight_fences.push(device.create_fence(&fence_info, None)?);
+                in_flight_fences.push(base.device_data.device.create_fence(&fence_info, None)?);
             }
 
-            Ok(VulkanExample {
-                base,
+            let render_finished_semaphores = Self::create_render_finished_semaphores(&base)?;
+
+            (
                 vert_module,
                 frag_module,
                 pipeline_layout,
-                pipelines: vec![pipeline],
+                pipeline,
                 command_pool,
                 command_buffers,
                 image_available_semaphores,
                 render_finished_semaphores,
                 in_flight_fences,
-                in_flight_frames,
-                current_frame: 0,
-                vertex_buffer,
-                vertex_buffer_memory,
-                index_buffer,
-                index_buffer_memory,
-                index_count,
                 uniform_buffers,
-                uniform_buffers_memory,
                 uniform_buffers_mapped,
                 descriptor_pool,
                 descriptor_set_layout,
                 descriptor_sets,
                 texture_image,
-                texture_image_memory,
                 texture_image_view,
                 sampler,
-                instant: Instant::now(),
-            })
-        }
+                vertex_buffer,
+                index_buffer,
+                index_count,
+            )
+        };
+
+        Ok(VulkanExample {
+            vert_module,
+            frag_module,
+            pipeline_layout,
+            pipelines: vec![pipeline],
+            command_pool,
+            command_buffers,
+            image_available_semaphores,
+            render_finished_semaphores,
+            in_flight_fences,
+            in_flight_frames,
+            current_frame: 0,
+            vertex_buffer,
+            index_buffer,
+            index_count,
+            uniform_buffers,
+            uniform_buffers_mapped,
+            descriptor_pool,
+            descriptor_set_layout,
+            descriptor_sets,
+            _texture_image_view: texture_image_view,
+            _texture_image: texture_image,
+            sampler,
+            instant: Instant::now(),
+            base,
+        })
     }
 
     fn load_model(file: &str) -> (Vec<Vertex>, Vec<u32>) {
@@ -461,9 +537,6 @@ impl VulkanExample {
 
         let mut vertices = vec![];
         let mut indices = vec![];
-
-        let vertex_offset = 0;
-        let index_offset = 0;
 
         for model in models {
             let index_offset = vertices.len() as u32;
@@ -498,7 +571,7 @@ impl VulkanExample {
             let _ = device.wait_for_fences(
                 std::slice::from_ref(&self.in_flight_fences[frame_index]),
                 true,
-                std::u64::MAX,
+                u64::MAX,
             );
 
             device.reset_command_buffer(
@@ -512,14 +585,14 @@ impl VulkanExample {
                 .swapchain_extension
                 .acquire_next_image(
                     self.base.swapchain_data.swapchain,
-                    std::u64::MAX,
+                    u64::MAX,
                     self.image_available_semaphores[frame_index],
                     vk::Fence::null(),
                 );
 
             match acquire_image_result {
                 Ok((image_index, _)) => {
-                    let _ = device
+                    device
                         .reset_fences(std::slice::from_ref(&self.in_flight_fences[frame_index]))?;
 
                     self.base
@@ -529,8 +602,8 @@ impl VulkanExample {
                             self.base.swapchain_data.image_views[image_index as usize],
                             self.pipelines[0],
                             self.pipeline_layout,
-                            &[self.vertex_buffer],
-                            self.index_buffer,
+                            &[self.vertex_buffer.buffer],
+                            self.index_buffer.buffer,
                             vk::IndexType::UINT32,
                             self.index_count,
                             &self.descriptor_sets,
@@ -571,7 +644,7 @@ impl VulkanExample {
 
                     self.uniform_buffers_mapped[frame_index].copy_from_slice(&[ubo]);
 
-                    let signal_semaphores = [self.render_finished_semaphores[frame_index]];
+                    let signal_semaphores = [self.render_finished_semaphores[image_index as usize]];
 
                     let submit_info = vk::SubmitInfo::default()
                         .wait_semaphores(std::slice::from_ref(
@@ -603,13 +676,13 @@ impl VulkanExample {
                     match queue_present_result {
                         Ok(_) => (),
                         Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-                            return self.base.recreate_swapchain(None)
+                            return self.recreate_swapchain(None)
                         }
                         Err(err) => return Err(Box::new(err)),
                     }
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-                    return self.base.recreate_swapchain(None)
+                    return self.recreate_swapchain(None)
                 }
                 Err(err) => return Err(Box::new(err)),
             }
@@ -619,8 +692,32 @@ impl VulkanExample {
         }
     }
 
+    fn recreate_swapchain(
+        &mut self,
+        window_size: Option<PhysicalSize<u32>>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.base
+            .recreate_swapchain(window_size, self.command_pool)?;
+
+        let device = &self.base.device_data.device;
+        unsafe {
+            device.device_wait_idle()?;
+        }
+
+        let render_finished_semaphores = Self::create_render_finished_semaphores(&self.base)?;
+
+        unsafe {
+            for semaphore in self.render_finished_semaphores.drain(..) {
+                device.destroy_semaphore(semaphore, None);
+            }
+        }
+        self.render_finished_semaphores = render_finished_semaphores;
+
+        Ok(())
+    }
+
     pub fn resize(&mut self, window_size: PhysicalSize<u32>) -> Result<(), Box<dyn Error>> {
-        self.base.recreate_swapchain(Some(window_size))
+        self.recreate_swapchain(Some(window_size))
     }
 }
 
@@ -630,24 +727,12 @@ impl Drop for VulkanExample {
             let DeviceData { device, .. } = &self.base.device_data;
             let _ = device.device_wait_idle();
 
-            device.destroy_buffer(self.index_buffer, None);
-            device.free_memory(self.index_buffer_memory, None);
-
-            device.destroy_buffer(self.vertex_buffer, None);
-            device.free_memory(self.vertex_buffer_memory, None);
-
-            for &buffer in &self.uniform_buffers {
-                device.destroy_buffer(buffer, None);
-            }
-
-            for &buffer_memory in &self.uniform_buffers_memory {
-                device.free_memory(buffer_memory, None);
+            // Unmap before descriptor teardown; Buffer::drop also covers early exits.
+            for buffer in &mut self.uniform_buffers {
+                buffer.unmap_memory();
             }
 
             device.destroy_sampler(self.sampler, None);
-            device.destroy_image_view(self.texture_image_view, None);
-            device.destroy_image(self.texture_image, None);
-            device.free_memory(self.texture_image_memory, None);
 
             for &fence in &self.in_flight_fences {
                 device.destroy_fence(fence, None)
@@ -666,7 +751,6 @@ impl Drop for VulkanExample {
             self.pipelines
                 .iter()
                 .for_each(|&pipeline| device.destroy_pipeline(pipeline, None));
-
             device.destroy_pipeline_layout(self.pipeline_layout, None);
             device.destroy_descriptor_pool(self.descriptor_pool, None);
             device.destroy_descriptor_set_layout(self.descriptor_set_layout, None);
