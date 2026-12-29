@@ -4,6 +4,7 @@ use std::sync::Arc;
 use ash::vk;
 
 use crate::base::buffer::Buffer;
+use crate::base::owners::CommandPool;
 use crate::base::{Base, Image, ImageDescriptor, ImageView, TransitionImageLayoutDesc};
 
 /// Tightly packed 8-bit RGBA/BGRA texels for a two-dimensional image.
@@ -192,7 +193,7 @@ fn create_staging_buffer(base: &Base, data: &TextureData) -> Result<Buffer, Box<
 
 pub fn upload_textures(
     base: &Base,
-    command_pool: vk::CommandPool,
+    command_pool: &Arc<CommandPool>,
     texture_data: Vec<TextureData>,
 ) -> Result<Vec<Texture>, Box<dyn Error>> {
     if texture_data.is_empty() {
@@ -277,25 +278,25 @@ pub fn upload_textures(
                 continue;
             };
             base.transition_image_layout(
-                command_buffer,
+                command_buffer.handle(),
                 pending.image.image,
                 vk::ImageAspectFlags::COLOR,
                 to_transfer,
             );
             base.record_copy_buffer_to_image(
-                command_buffer,
+                command_buffer.handle(),
                 staging_buffer,
                 pending.image.image,
                 pending.extent,
             );
             base.transition_image_layout(
-                command_buffer,
+                command_buffer.handle(),
                 pending.image.image,
                 vk::ImageAspectFlags::COLOR,
                 to_shader_read,
             );
         }
-        base.end_single_time_commands(command_pool, command_buffer)?;
+        base.end_single_time_commands(command_buffer)?;
     }
 
     pending_textures

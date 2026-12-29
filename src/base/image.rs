@@ -1,7 +1,9 @@
 use std::{error::Error, sync::Arc};
 
-use ash::{vk, Device, VkResult};
+use ash::{vk, VkResult};
 use vk_mem::Alloc;
+
+use super::owners::{Allocator, Device};
 
 pub struct ImageDescriptor {
     pub extent: vk::Extent3D,
@@ -12,14 +14,14 @@ pub struct ImageDescriptor {
 }
 
 pub struct Image {
-    allocator: Arc<vk_mem::Allocator>,
+    allocator: Arc<Allocator>,
     pub(crate) image: vk::Image,
     allocation: vk_mem::Allocation,
 }
 
 impl Image {
     pub fn new(
-        allocator: Arc<vk_mem::Allocator>,
+        allocator: Arc<Allocator>,
         descriptor: ImageDescriptor,
     ) -> Result<Self, Box<dyn Error>> {
         let ImageDescriptor {
@@ -67,20 +69,20 @@ impl Drop for Image {
 }
 
 pub struct ImageView {
-    device: Device,
+    device: Arc<Device>,
     pub(crate) view: vk::ImageView,
 }
 
 impl ImageView {
     pub fn new(
-        device: &Device,
+        device: &Arc<Device>,
         image: vk::Image,
         format: vk::Format,
         aspect_flags: vk::ImageAspectFlags,
     ) -> VkResult<Self> {
         let view = create_image_view(device, image, format, aspect_flags)?;
         Ok(Self {
-            device: device.clone(),
+            device: Arc::clone(device),
             view,
         })
     }
@@ -95,7 +97,7 @@ impl Drop for ImageView {
 }
 
 pub(crate) fn create_image_view(
-    device: &Device,
+    device: &Arc<Device>,
     image: vk::Image,
     format: vk::Format,
     aspect_flags: vk::ImageAspectFlags,

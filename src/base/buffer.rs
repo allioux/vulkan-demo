@@ -3,8 +3,10 @@ use std::sync::Arc;
 use ash::vk;
 use vk_mem::Alloc;
 
+use super::owners::Allocator;
+
 pub struct Buffer {
-    allocator: Arc<vk_mem::Allocator>,
+    allocator: Arc<Allocator>,
     pub buffer: vk::Buffer,
     pub allocation: vk_mem::Allocation,
     mapped: bool,
@@ -12,7 +14,7 @@ pub struct Buffer {
 
 impl Buffer {
     pub fn new(
-        allocator: Arc<vk_mem::Allocator>,
+        allocator: Arc<Allocator>,
         size: vk::DeviceSize,
         usage: vk::BufferUsageFlags,
         properties: vk::MemoryPropertyFlags,

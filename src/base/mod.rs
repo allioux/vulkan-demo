@@ -3,30 +3,35 @@ use std::sync::Arc;
 
 use ash::khr::portability_enumeration;
 use ash::vk::TaggedStructure;
-use ash::{ext::debug_utils, vk, Entry, Instance, VkResult};
+use ash::{ext::debug_utils, vk, Entry, VkResult};
 use simple_error::bail;
 use winit::dpi::PhysicalSize;
 use winit::{raw_window_handle::HasDisplayHandle, window::Window};
 
+pub(crate) use commands::wait_allows_cleanup;
+pub use commands::SingleTimeCommandBuffer;
 pub use device_data::DeviceData;
 pub use image::{Image, ImageDescriptor, ImageView};
 pub use surface_data::SurfaceData;
 pub use swapchain_data::SwapchainData;
 pub use texture::{upload_textures, Texture, TextureData};
 
+use self::owners::{CommandPool, Instance};
 use crate::base::buffer::Buffer;
 
 pub mod buffer;
 mod capabilities;
+mod commands;
 mod device_data;
 mod image;
+pub(crate) mod owners;
 mod surface_data;
 mod swapchain_data;
 mod texture;
 
 pub fn upload_texture(
     base: &Base,
-    command_pool: vk::CommandPool,
+    command_pool: &Arc<CommandPool>,
     data: TextureData,
 ) -> Result<Texture, Box<dyn Error>> {
     upload_textures(base, command_pool, vec![data])?
@@ -125,12 +130,11 @@ struct DepthBufferingData {
 }
 
 pub struct Base {
-    pub instance: Instance,
-    pub surface_data: SurfaceData,
+    pub instance: Arc<Instance>,
+    pub surface_data: Arc<SurfaceData>,
     pub device_data: DeviceData,
     pub present_queue: vk::Queue,
     pub swapchain_data: SwapchainData,
-    swapchain_valid: bool,
     depth_buffering_data: Option<DepthBufferingData>,
 }
 
@@ -188,41 +192,24 @@ impl Base {
                 .enabled_extension_names(&extension_names)
                 .flags(flags);
 
-            let instance = entry.create_instance(&create_info, None)?;
-
+            let instance = Instance::new(entry.create_instance(&create_info, None)?);
             let surface_data = SurfaceData::new(&entry, &instance, &window)?;
-
-            let SurfaceData {
-                ref surface,
-                ref surface_extension,
-            } = surface_data;
 
             let extent = vk::Extent2D {
                 height: window_size.height,
                 width: window_size.width,
             };
 
-            let device_data = DeviceData::new(&instance, *surface, surface_extension, extent)?;
-
-            let DeviceData {
-                ref device,
-                ref physical_device,
-                ref queue_family_index,
-                ref surface_format_khr,
-                surface_extent,
-                ..
-            } = device_data;
-
-            let present_queue = device.get_device_queue(*queue_family_index, 0);
-
+            let device_data = DeviceData::new(&instance, &surface_data, extent)?;
+            let present_queue = device_data
+                .device
+                .get_device_queue(device_data.queue_family_index, 0);
             let swapchain_data = SwapchainData::new(
                 &instance,
                 &device_data,
-                physical_device,
-                surface_extension,
-                *surface,
-                surface_extent,
-                surface_format_khr,
+                &surface_data,
+                device_data.surface_extent,
+                &device_data.surface_format_khr,
             )?;
 
             Ok(Base {
@@ -231,7 +218,6 @@ impl Base {
                 device_data,
                 present_queue,
                 swapchain_data,
-                swapchain_valid: true,
                 depth_buffering_data: None,
             })
         }
@@ -244,7 +230,7 @@ impl Base {
     // Recreate the depth buffering data for initial creation and after swapchain resize.
     pub fn enable_depth_buffering(
         &mut self,
-        command_pool: vk::CommandPool,
+        command_pool: &Arc<CommandPool>,
     ) -> Result<(), Box<dyn Error>> {
         let extent = self.device_data.surface_extent;
         let depth_buffering_data = self.create_depth_image(command_pool, extent)?;
@@ -255,7 +241,7 @@ impl Base {
     pub fn recreate_swapchain(
         &mut self,
         window_size: PhysicalSize<u32>,
-        command_pool: vk::CommandPool,
+        command_pool: &Arc<CommandPool>,
     ) -> Result<bool, Box<dyn Error>> {
         unsafe {
             self.device_data.device.device_wait_idle()?;
@@ -286,15 +272,12 @@ impl Base {
             let new_swapchain_data = SwapchainData::new(
                 &self.instance,
                 &self.device_data,
-                &self.device_data.physical_device,
-                &self.surface_data.surface_extension,
-                self.surface_data.surface,
+                &self.surface_data,
                 surface_extent,
                 &self.device_data.surface_format_khr,
             )?;
 
             self.swapchain_data = new_swapchain_data;
-            self.swapchain_valid = true;
             self.device_data.surface_extent = surface_extent;
             self.depth_buffering_data = Some(new_depth_buffering_data);
 
@@ -302,24 +285,17 @@ impl Base {
         }
     }
 
+    pub fn invalidate_swapchain(&mut self) -> VkResult<()> {
+        let wait_result = unsafe { self.device_data.device.device_wait_idle() };
+        if wait_allows_cleanup(&wait_result) {
+            self.cleanup_depth_buffering();
+            self.cleanup_swapchain();
+        }
+        wait_result
+    }
+
     fn cleanup_swapchain(&mut self) {
-        if !self.swapchain_valid {
-            return;
-        }
-
-        unsafe {
-            for &view in &self.swapchain_data.image_views {
-                self.device_data.device.destroy_image_view(view, None)
-            }
-            self.swapchain_data
-                .swapchain_extension
-                .destroy_swapchain(self.swapchain_data.swapchain, None);
-        }
-
-        self.swapchain_valid = false;
-        self.swapchain_data.swapchain = vk::SwapchainKHR::null();
-        self.swapchain_data.images.clear();
-        self.swapchain_data.image_views.clear();
+        self.swapchain_data.cleanup();
     }
 
     // These arguments are distinct Vulkan handles used directly by the recording commands.
@@ -339,11 +315,8 @@ impl Base {
         frame_index: u32,
     ) -> Result<(), Box<dyn Error>> {
         unsafe {
-            let DeviceData {
-                ref device,
-                surface_extent,
-                ..
-            } = self.device_data;
+            let device = &self.device_data.device;
+            let surface_extent = self.device_data.surface_extent;
 
             let command_buffer_begin_info =
                 vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::empty());
@@ -559,7 +532,7 @@ impl Base {
 
     pub fn create_and_populate_buffer<T>(
         &self,
-        command_pool: vk::CommandPool,
+        command_pool: &Arc<CommandPool>,
         usage: vk::BufferUsageFlags,
         src: Vec<T>,
     ) -> Result<Buffer, Box<dyn Error>> {
@@ -596,22 +569,32 @@ impl Base {
 
     pub fn begin_single_time_commands(
         &self,
-        command_pool: vk::CommandPool,
-    ) -> VkResult<vk::CommandBuffer> {
+        command_pool: &Arc<CommandPool>,
+    ) -> VkResult<SingleTimeCommandBuffer> {
         unsafe {
             let device = &self.device_data.device;
 
             let alloc_info = vk::CommandBufferAllocateInfo::default()
                 .level(vk::CommandBufferLevel::PRIMARY)
-                .command_pool(command_pool)
+                .command_pool(command_pool.handle())
                 .command_buffer_count(1);
 
-            let command_buffer = device.allocate_command_buffers(&alloc_info)?[0];
+            let command_buffer = device
+                .allocate_command_buffers(&alloc_info)?
+                .into_iter()
+                .next()
+                .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+            let command_buffer = SingleTimeCommandBuffer::from_vulkan(
+                Arc::clone(device),
+                self.present_queue,
+                Arc::clone(command_pool),
+                command_buffer,
+            );
 
             let begin_info = vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
 
-            device.begin_command_buffer(command_buffer, &begin_info)?;
+            device.begin_command_buffer(command_buffer.handle(), &begin_info)?;
 
             Ok(command_buffer)
         }
@@ -619,29 +602,14 @@ impl Base {
 
     pub fn end_single_time_commands(
         &self,
-        command_pool: vk::CommandPool,
-        command_buffer: vk::CommandBuffer,
+        command_buffer: SingleTimeCommandBuffer,
     ) -> VkResult<()> {
-        unsafe {
-            let device = &self.device_data.device;
-            device.end_command_buffer(command_buffer)?;
-
-            let command_buffer_info =
-                vk::CommandBufferSubmitInfo::default().command_buffer(command_buffer);
-            let submit_info = vk::SubmitInfo2::default()
-                .command_buffer_infos(std::slice::from_ref(&command_buffer_info));
-
-            device.queue_submit2(self.present_queue, &[submit_info], vk::Fence::null())?;
-            device.queue_wait_idle(self.present_queue)?;
-            device.free_command_buffers(command_pool, std::slice::from_ref(&command_buffer));
-
-            Ok(())
-        }
+        command_buffer.submit_and_wait()
     }
 
     pub fn copy_buffer(
         &self,
-        command_pool: vk::CommandPool,
+        command_pool: &Arc<CommandPool>,
         src_buffer: &Buffer,
         dst_buffer: &Buffer,
         size: vk::DeviceSize,
@@ -655,13 +623,13 @@ impl Base {
                 .size(size);
 
             self.device_data.device.cmd_copy_buffer(
-                command_buffer,
+                command_buffer.handle(),
                 src_buffer.buffer,
                 dst_buffer.buffer,
                 &[region],
             );
 
-            self.end_single_time_commands(command_pool, command_buffer)
+            self.end_single_time_commands(command_buffer)
         }
     }
 
@@ -804,7 +772,7 @@ impl Base {
 
     fn create_depth_image(
         &self,
-        command_pool: vk::CommandPool,
+        command_pool: &Arc<CommandPool>,
         extent: vk::Extent2D,
     ) -> Result<DepthBufferingData, Box<dyn Error>> {
         let depth_format = self.find_depth_format()?;
@@ -828,8 +796,13 @@ impl Base {
             vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         )?;
         let command_buffer = self.begin_single_time_commands(command_pool)?;
-        self.transition_image_layout(command_buffer, depth_image.image, aspect_mask, transition);
-        self.end_single_time_commands(command_pool, command_buffer)?;
+        self.transition_image_layout(
+            command_buffer.handle(),
+            depth_image.image,
+            aspect_mask,
+            transition,
+        );
+        self.end_single_time_commands(command_buffer)?;
 
         let depth_image_view = ImageView::new(
             &self.device_data.device,
@@ -847,20 +820,12 @@ impl Base {
 
 impl Drop for Base {
     fn drop(&mut self) {
-        unsafe {
-            self.cleanup_depth_buffering();
-            self.cleanup_swapchain();
-            self.surface_data
-                .surface_extension
-                .destroy_surface(self.surface_data.surface, None);
-            // All buffer and image owners must have been dropped before Base.
-            // Taking the Option prevents DeviceData from dropping the Arc again.
-            if let Some(allocator) = self.device_data.allocator.take() {
-                debug_assert_eq!(Arc::strong_count(&allocator), 1);
-                drop(allocator);
+        if let Err(error) = self.invalidate_swapchain() {
+            if error != vk::Result::ERROR_DEVICE_LOST {
+                // The driver returned an unspecified wait error. Destroying fields
+                // could free pending resources, so stop instead of risking that.
+                std::process::abort();
             }
-            self.device_data.device.destroy_device(None);
-            self.instance.destroy_instance(None);
         }
     }
 }

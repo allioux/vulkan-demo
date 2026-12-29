@@ -1,15 +1,20 @@
 use std::error::Error;
+use std::sync::Arc;
 
-use ash::khr::{surface, swapchain};
-use ash::{vk, Instance};
+use ash::khr::swapchain;
+use ash::vk;
 
-use super::DeviceData;
+use super::image::ImageView;
+use super::owners::{Device, Instance};
+use super::{DeviceData, SurfaceData};
 
 pub struct SwapchainData {
     pub swapchain_extension: swapchain::Device,
     pub swapchain: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
-    pub image_views: Vec<vk::ImageView>,
+    pub image_views: Vec<ImageView>,
+    device: Arc<Device>,
+    _surface: Arc<SurfaceData>,
 }
 
 // Vulkan reports maxImageCount == 0 when there is no upper limit.
@@ -24,15 +29,17 @@ fn choose_image_count(capabilities: &vk::SurfaceCapabilitiesKHR) -> u32 {
 
 impl SwapchainData {
     pub fn new(
-        instance: &Instance,
+        instance: &Arc<Instance>,
         device_data: &DeviceData,
-        &physical_device: &vk::PhysicalDevice,
-        surface_extension: &surface::Instance,
-        surface: vk::SurfaceKHR,
+        surface_data: &Arc<SurfaceData>,
         surface_resolution: vk::Extent2D,
         surface_format: &vk::SurfaceFormatKHR,
     ) -> Result<SwapchainData, Box<dyn Error>> {
         let device = &device_data.device;
+        let surface_extension = &surface_data.surface_extension;
+        let surface = surface_data.surface;
+        let physical_device = device_data.physical_device;
+
         unsafe {
             let surface_capabilities = surface_extension
                 .get_physical_device_surface_capabilities(physical_device, surface)?;
@@ -57,7 +64,7 @@ impl SwapchainData {
                 .find(|&mode| mode == vk::PresentModeKHR::MAILBOX)
                 .unwrap_or(vk::PresentModeKHR::FIFO);
 
-            let swapchain_extension = swapchain::Device::load(instance, device);
+            let swapchain_extension = swapchain::Device::load(instance.as_ref(), device.as_ref());
 
             let swapchain_create_info = vk::SwapchainCreateInfoKHR::default()
                 .surface(surface)
@@ -74,40 +81,51 @@ impl SwapchainData {
                 .image_array_layers(1);
 
             let swapchain = swapchain_extension.create_swapchain(&swapchain_create_info, None)?;
-
-            let images = match swapchain_extension.get_swapchain_images(swapchain) {
-                Ok(images) => images,
-                Err(error) => {
-                    swapchain_extension.destroy_swapchain(swapchain, None);
-                    return Err(error.into());
-                }
+            let mut swapchain_data = SwapchainData {
+                swapchain_extension,
+                swapchain,
+                images: Vec::new(),
+                image_views: Vec::new(),
+                device: Arc::clone(device),
+                _surface: Arc::clone(surface_data),
             };
 
-            let mut image_views = Vec::with_capacity(images.len());
-            for &image in &images {
-                match device_data.create_image_view(
+            swapchain_data.images = swapchain_data
+                .swapchain_extension
+                .get_swapchain_images(swapchain)?;
+
+            for &image in &swapchain_data.images {
+                let view = ImageView::new(
+                    &swapchain_data.device,
                     image,
                     surface_format.format,
                     vk::ImageAspectFlags::COLOR,
-                ) {
-                    Ok(view) => image_views.push(view),
-                    Err(error) => {
-                        for &view in &image_views {
-                            device.destroy_image_view(view, None);
-                        }
-                        swapchain_extension.destroy_swapchain(swapchain, None);
-                        return Err(error.into());
-                    }
-                }
+                )?;
+                swapchain_data.image_views.push(view);
             }
 
-            Ok(SwapchainData {
-                swapchain_extension,
-                swapchain,
-                images,
-                image_views,
-            })
+            Ok(swapchain_data)
         }
+    }
+
+    pub fn cleanup(&mut self) {
+        // Views must be destroyed before their parent swapchain.
+        self.image_views.clear();
+        self.images.clear();
+
+        if self.swapchain != vk::SwapchainKHR::null() {
+            unsafe {
+                self.swapchain_extension
+                    .destroy_swapchain(self.swapchain, None);
+            }
+            self.swapchain = vk::SwapchainKHR::null();
+        }
+    }
+}
+
+impl Drop for SwapchainData {
+    fn drop(&mut self) {
+        self.cleanup();
     }
 }
 
