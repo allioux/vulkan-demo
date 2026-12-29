@@ -126,17 +126,18 @@ impl DeviceData {
             let surface_formats =
                 surface_extension.get_physical_device_surface_formats(physical_device, surface)?;
 
-            let default_format = surface_formats[0];
+            let default_format = *surface_formats
+                .first()
+                .ok_or("The surface reported no supported formats")?;
 
-            let surface_format_khr: vk::SurfaceFormatKHR = *surface_formats
-                .into_iter()
-                .filter(|surface_format| {
+            let surface_format_khr = surface_formats
+                .iter()
+                .find(|surface_format| {
                     surface_format.format == vk::Format::B8G8R8A8_SRGB
                         && surface_format.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
                 })
-                .collect::<Vec<_>>()
-                .first()
-                .unwrap_or(&default_format);
+                .copied()
+                .unwrap_or(default_format);
 
             let surface_capabilities = surface_extension
                 .get_physical_device_surface_capabilities(physical_device, surface)?;

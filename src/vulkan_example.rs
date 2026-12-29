@@ -73,6 +73,7 @@ pub struct VulkanExample {
     in_flight_fences: Vec<vk::Fence>,
     in_flight_frames: u32,
     current_frame: u32,
+    is_suspended: bool,
     vertex_buffer: Buffer,
     index_buffer: Buffer,
     index_count: u32,
@@ -130,7 +131,7 @@ impl VulkanExample {
 
         let in_flight_frames = 2;
 
-        let (vertices, indices) = Self::load_model(model_path);
+        let (vertices, indices) = Self::load_model(model_path)?;
 
         let mut base = Base::new(window)?;
         let allocator = Arc::clone(base.device_data.allocator()?);
@@ -157,22 +158,20 @@ impl VulkanExample {
             index_buffer,
             index_count,
         ) = unsafe {
-            let mut vert_shader = std::fs::File::open("shaders/shader_vert.spv").unwrap();
-            let mut frag_shader = std::fs::File::open("shaders/shader_frag.spv").unwrap();
+            let mut vert_shader = std::fs::File::open("shaders/shader_vert.spv")?;
+            let mut frag_shader = std::fs::File::open("shaders/shader_frag.spv")?;
 
-            let vert_code = read_spv(&mut vert_shader).unwrap();
-            let vert_reflect = spirv_reflect::ShaderModule::load_u32_data(&vert_code).unwrap();
+            let vert_code = read_spv(&mut vert_shader)?;
+            let vert_reflect = spirv_reflect::ShaderModule::load_u32_data(&vert_code)?;
 
-            let frag_code = read_spv(&mut frag_shader).unwrap();
-            let frag_reflect = spirv_reflect::ShaderModule::load_u32_data(&frag_code).unwrap();
+            let frag_code = read_spv(&mut frag_shader)?;
+            let frag_reflect = spirv_reflect::ShaderModule::load_u32_data(&frag_code)?;
 
-            let vert_module = Self::create_shader_module(&base, vert_code).unwrap();
-            let frag_module = Self::create_shader_module(&base, frag_code).unwrap();
+            let vert_module = Self::create_shader_module(&base, vert_code)?;
+            let frag_module = Self::create_shader_module(&base, frag_code)?;
 
-            let vert_entry_name =
-                std::ffi::CString::new(vert_reflect.get_entry_point_name()).unwrap();
-            let frag_entry_name =
-                std::ffi::CString::new(frag_reflect.get_entry_point_name()).unwrap();
+            let vert_entry_name = std::ffi::CString::new(vert_reflect.get_entry_point_name())?;
+            let frag_entry_name = std::ffi::CString::new(frag_reflect.get_entry_point_name())?;
 
             let vertex_binding_description = Vertex::get_binding_description();
             let vertex_attribute_descriptions = Vertex::get_attribute_descriptions();
@@ -515,6 +514,7 @@ impl VulkanExample {
             in_flight_fences,
             in_flight_frames,
             current_frame: 0,
+            is_suspended: false,
             vertex_buffer,
             index_buffer,
             index_count,
@@ -531,9 +531,8 @@ impl VulkanExample {
         })
     }
 
-    fn load_model(file: &str) -> (Vec<Vertex>, Vec<u32>) {
-        let (models, _) = tobj::load_obj(file, &tobj::LoadOptions::default())
-            .expect("Failed to load model file.");
+    fn load_model(file: &str) -> Result<(Vec<Vertex>, Vec<u32>), Box<dyn Error>> {
+        let (models, _) = tobj::load_obj(file, &tobj::LoadOptions::default())?;
 
         let mut vertices = vec![];
         let mut indices = vec![];
@@ -561,18 +560,22 @@ impl VulkanExample {
             }
         }
 
-        (vertices, indices)
+        Ok((vertices, indices))
     }
 
     pub fn draw_frame(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.is_suspended {
+            return Ok(());
+        }
+
         let frame_index = self.current_frame as usize;
         let DeviceData { device, .. } = &self.base.device_data;
         unsafe {
-            let _ = device.wait_for_fences(
+            device.wait_for_fences(
                 std::slice::from_ref(&self.in_flight_fences[frame_index]),
                 true,
                 u64::MAX,
-            );
+            )?;
 
             device.reset_command_buffer(
                 self.command_buffers[frame_index],
@@ -591,25 +594,23 @@ impl VulkanExample {
                 );
 
             match acquire_image_result {
-                Ok((image_index, _)) => {
+                Ok((image_index, acquire_suboptimal)) => {
                     device
                         .reset_fences(std::slice::from_ref(&self.in_flight_fences[frame_index]))?;
 
-                    self.base
-                        .record_command_buffer(
-                            self.command_buffers[frame_index],
-                            self.base.swapchain_data.images[image_index as usize],
-                            self.base.swapchain_data.image_views[image_index as usize],
-                            self.pipelines[0],
-                            self.pipeline_layout,
-                            &[self.vertex_buffer.buffer],
-                            self.index_buffer.buffer,
-                            vk::IndexType::UINT32,
-                            self.index_count,
-                            &self.descriptor_sets,
-                            frame_index as u32,
-                        )
-                        .expect("Failed to record the command buffer.");
+                    self.base.record_command_buffer(
+                        self.command_buffers[frame_index],
+                        self.base.swapchain_data.images[image_index as usize],
+                        self.base.swapchain_data.image_views[image_index as usize],
+                        self.pipelines[0],
+                        self.pipeline_layout,
+                        &[self.vertex_buffer.buffer],
+                        self.index_buffer.buffer,
+                        vk::IndexType::UINT32,
+                        self.index_count,
+                        &self.descriptor_sets,
+                        frame_index as u32,
+                    )?;
 
                     // UPDATING UNIFORM DATA
                     let elapsed = self.instant.elapsed();
@@ -661,13 +662,11 @@ impl VulkanExample {
                         .command_buffer_infos(&command_buffer_infos)
                         .signal_semaphore_infos(&signal_semaphore_infos);
 
-                    device
-                        .queue_submit2(
-                            self.base.present_queue,
-                            &[submit_info],
-                            self.in_flight_fences[frame_index],
-                        )
-                        .expect("Failed to submit draw command buffer.");
+                    device.queue_submit2(
+                        self.base.present_queue,
+                        &[submit_info],
+                        self.in_flight_fences[frame_index],
+                    )?;
 
                     let present_info = vk::PresentInfoKHR::default()
                         .wait_semaphores(&signal_semaphores)
@@ -681,7 +680,11 @@ impl VulkanExample {
                         .queue_present(self.base.present_queue, &present_info);
 
                     match queue_present_result {
-                        Ok(_) => (),
+                        Ok(present_suboptimal) => {
+                            if acquire_suboptimal || present_suboptimal {
+                                return self.recreate_swapchain(None);
+                            }
+                        }
                         Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
                             return self.recreate_swapchain(None)
                         }
@@ -703,8 +706,32 @@ impl VulkanExample {
         &mut self,
         window_size: Option<PhysicalSize<u32>>,
     ) -> Result<(), Box<dyn Error>> {
-        self.base
-            .recreate_swapchain(window_size, self.command_pool)?;
+        match self.try_recreate_swapchain(window_size) {
+            Ok(true) => {
+                self.is_suspended = false;
+                Ok(())
+            }
+            Ok(false) => {
+                self.is_suspended = true;
+                Ok(())
+            }
+            Err(error) => {
+                self.is_suspended = true;
+                Err(error)
+            }
+        }
+    }
+
+    fn try_recreate_swapchain(
+        &mut self,
+        window_size: Option<PhysicalSize<u32>>,
+    ) -> Result<bool, Box<dyn Error>> {
+        if !self
+            .base
+            .recreate_swapchain(window_size, self.command_pool)?
+        {
+            return Ok(false);
+        }
 
         let device = &self.base.device_data.device;
         unsafe {
@@ -720,10 +747,14 @@ impl VulkanExample {
         }
         self.render_finished_semaphores = render_finished_semaphores;
 
-        Ok(())
+        Ok(true)
     }
 
     pub fn resize(&mut self, window_size: PhysicalSize<u32>) -> Result<(), Box<dyn Error>> {
+        if window_size.width == 0 || window_size.height == 0 {
+            self.is_suspended = true;
+            return Ok(());
+        }
         self.recreate_swapchain(Some(window_size))
     }
 }

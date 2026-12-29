@@ -118,6 +118,7 @@ pub struct Base {
     pub device_data: DeviceData,
     pub present_queue: vk::Queue,
     pub swapchain_data: SwapchainData,
+    swapchain_valid: bool,
     depth_buffering_data: Option<DepthBufferingData>,
 }
 
@@ -215,6 +216,7 @@ impl Base {
                 device_data,
                 present_queue,
                 swapchain_data,
+                swapchain_valid: true,
                 depth_buffering_data: None,
             })
         }
@@ -229,8 +231,9 @@ impl Base {
         &mut self,
         command_pool: vk::CommandPool,
     ) -> Result<(), Box<dyn Error>> {
-        self.cleanup_depth_buffering();
-        self.depth_buffering_data = Some(self.create_depth_image(command_pool)?);
+        let extent = self.device_data.surface_extent;
+        let depth_buffering_data = self.create_depth_image(command_pool, extent)?;
+        self.depth_buffering_data = Some(depth_buffering_data);
         Ok(())
     }
 
@@ -238,10 +241,9 @@ impl Base {
         &mut self,
         window_size: Option<PhysicalSize<u32>>,
         command_pool: vk::CommandPool,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<bool, Box<dyn Error>> {
         unsafe {
-            let _ = self.device_data.device.device_wait_idle();
-            self.cleanup_swapchain();
+            self.device_data.device.device_wait_idle()?;
 
             let extent = match window_size {
                 Some(size) => vk::Extent2D {
@@ -264,11 +266,15 @@ impl Base {
                 _ => surface_capabilities.current_extent,
             };
 
-            self.device_data.surface_extent = surface_extent;
+            if surface_extent.width == 0 || surface_extent.height == 0 {
+                return Ok(false);
+            }
 
-            self.enable_depth_buffering(command_pool)?;
+            let new_depth_buffering_data = self.create_depth_image(command_pool, surface_extent)?;
 
-            self.swapchain_data = SwapchainData::new(
+            self.cleanup_swapchain();
+
+            let new_swapchain_data = SwapchainData::new(
                 &self.instance,
                 &self.device_data,
                 &self.device_data.physical_device,
@@ -278,11 +284,20 @@ impl Base {
                 &self.device_data.surface_format_khr,
             )?;
 
-            Ok(())
+            self.swapchain_data = new_swapchain_data;
+            self.swapchain_valid = true;
+            self.device_data.surface_extent = surface_extent;
+            self.depth_buffering_data = Some(new_depth_buffering_data);
+
+            Ok(true)
         }
     }
 
-    fn cleanup_swapchain(&self) {
+    fn cleanup_swapchain(&mut self) {
+        if !self.swapchain_valid {
+            return;
+        }
+
         unsafe {
             for &view in &self.swapchain_data.image_views {
                 self.device_data.device.destroy_image_view(view, None)
@@ -291,6 +306,11 @@ impl Base {
                 .swapchain_extension
                 .destroy_swapchain(self.swapchain_data.swapchain, None);
         }
+
+        self.swapchain_valid = false;
+        self.swapchain_data.swapchain = vk::SwapchainKHR::null();
+        self.swapchain_data.images.clear();
+        self.swapchain_data.image_views.clear();
     }
 
     // These arguments are distinct Vulkan handles used directly by the recording commands.
@@ -499,14 +519,26 @@ impl Base {
                 .depth_stencil_state(&depth_stencil_info)
                 .push(&mut pipeline_rendering_info);
 
-            let pipeline = device
-                .create_graphics_pipelines(
-                    vk::PipelineCache::null(),
-                    std::slice::from_ref(&pipeline_info),
-                    None,
-                )
-                .unwrap()[0];
+            let pipelines = match device.create_graphics_pipelines(
+                vk::PipelineCache::null(),
+                std::slice::from_ref(&pipeline_info),
+                None,
+            ) {
+                Ok(pipelines) => pipelines,
+                Err((pipelines, error)) => {
+                    for pipeline in pipelines {
+                        if pipeline != vk::Pipeline::null() {
+                            device.destroy_pipeline(pipeline, None);
+                        }
+                    }
+                    return Err(Box::new(error));
+                }
+            };
 
+            let pipeline = pipelines
+                .into_iter()
+                .next()
+                .ok_or("Vulkan returned no graphics pipeline")?;
             Ok(pipeline)
         }
     }
@@ -748,10 +780,11 @@ impl Base {
     fn create_depth_image(
         &self,
         command_pool: vk::CommandPool,
+        extent: vk::Extent2D,
     ) -> Result<DepthBufferingData, Box<dyn Error>> {
         let depth_format = self.find_depth_format()?;
         let depth_image = self.create_image(ImageDescriptor {
-            extent: self.device_data.surface_extent.into(),
+            extent: extent.into(),
             format: depth_format,
             tiling: vk::ImageTiling::OPTIMAL,
             properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,

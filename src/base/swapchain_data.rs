@@ -75,18 +75,31 @@ impl SwapchainData {
 
             let swapchain = swapchain_extension.create_swapchain(&swapchain_create_info, None)?;
 
-            let images = swapchain_extension.get_swapchain_images(swapchain)?;
+            let images = match swapchain_extension.get_swapchain_images(swapchain) {
+                Ok(images) => images,
+                Err(error) => {
+                    swapchain_extension.destroy_swapchain(swapchain, None);
+                    return Err(error.into());
+                }
+            };
 
-            let image_views = images
-                .iter()
-                .map(|&image| {
-                    device_data.create_image_view(
-                        image,
-                        surface_format.format,
-                        vk::ImageAspectFlags::COLOR,
-                    )
-                })
-                .collect::<Result<_, _>>()?;
+            let mut image_views = Vec::with_capacity(images.len());
+            for &image in &images {
+                match device_data.create_image_view(
+                    image,
+                    surface_format.format,
+                    vk::ImageAspectFlags::COLOR,
+                ) {
+                    Ok(view) => image_views.push(view),
+                    Err(error) => {
+                        for &view in &image_views {
+                            device.destroy_image_view(view, None);
+                        }
+                        swapchain_extension.destroy_swapchain(swapchain, None);
+                        return Err(error.into());
+                    }
+                }
+            }
 
             Ok(SwapchainData {
                 swapchain_extension,

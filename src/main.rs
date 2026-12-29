@@ -1,6 +1,8 @@
+use std::error::Error;
 use std::sync::Arc;
+
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
@@ -18,6 +20,7 @@ use vulkan_example::VulkanExample;
 struct Application {
     vulkan_example: Option<VulkanExample>,
     window: Option<Arc<Window>>,
+    failed: bool,
 }
 
 impl Application {
@@ -25,6 +28,35 @@ impl Application {
         Application {
             vulkan_example: None,
             window: None,
+            failed: false,
+        }
+    }
+
+    fn fail(&mut self, event_loop: &ActiveEventLoop, context: &str, error: impl std::fmt::Display) {
+        eprintln!("{context}: {error}");
+        self.failed = true;
+        event_loop.exit();
+    }
+
+    fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let result = match self.vulkan_example.as_mut() {
+            Some(vulkan_example) => vulkan_example.draw_frame(),
+            None => Ok(()),
+        };
+        if let Err(error) = result {
+            self.fail(event_loop, "Failed to draw frame", error);
+        }
+    }
+
+    fn resize(&mut self, event_loop: &ActiveEventLoop, size: PhysicalSize<u32>) {
+        let result = match self.vulkan_example.as_mut() {
+            Some(vulkan_example) => vulkan_example
+                .resize(size)
+                .and_then(|()| vulkan_example.draw_frame()),
+            None => Ok(()),
+        };
+        if let Err(error) = result {
+            self.fail(event_loop, "Failed to resize or draw", error);
         }
     }
 }
@@ -38,7 +70,13 @@ impl ApplicationHandler for Application {
                 height: 768,
             });
 
-        let window = Arc::new(event_loop.create_window(window_attributes).unwrap());
+        let window = match event_loop.create_window(window_attributes) {
+            Ok(window) => Arc::new(window),
+            Err(error) => {
+                self.fail(event_loop, "Failed to create window", error);
+                return;
+            }
+        };
         window.set_cursor_visible(false);
 
         match VulkanExample::new(Arc::clone(&window)) {
@@ -46,7 +84,7 @@ impl ApplicationHandler for Application {
                 self.vulkan_example = Some(vulkan_example);
                 self.window = Some(window);
             }
-            Err(err) => panic!("VulkanExample failed with error: {}", err),
+            Err(error) => self.fail(event_loop, "Failed to initialize Vulkan", error),
         }
     }
 
@@ -66,26 +104,24 @@ impl ApplicationHandler for Application {
                 ..
             }
             | WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                if let Some(ref mut vulkan_example) = self.vulkan_example {
-                    let _ = vulkan_example.resize(size);
-                    let _ = vulkan_example.draw_frame();
-                }
-            }
+            WindowEvent::Resized(size) => self.resize(event_loop, size),
             _ => (),
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(ref mut vulkan_example) = self.vulkan_example {
-            let _ = vulkan_example.draw_frame();
-        }
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.draw_frame(event_loop);
     }
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
     let mut app = Application::new();
-    let event_loop = EventLoop::new().unwrap();
+    let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let _ = event_loop.run_app(&mut app);
+    event_loop.run_app(&mut app)?;
+
+    if app.failed {
+        return Err("Application failed".into());
+    }
+    Ok(())
 }
