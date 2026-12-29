@@ -2,7 +2,7 @@ mod demo;
 
 use std::sync::Arc;
 
-use demo::{Demo, DemoAssets};
+use demo::{Demo, DemoAssets, create_objects};
 use eyre::{Report, Result, WrapErr};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -73,10 +73,20 @@ impl Application {
                 return;
             }
         };
-        match Renderer::new(window, assets.config, assets.scene) {
-            Ok(renderer) => {
+        let DemoAssets {
+            config,
+            mesh,
+            room_texture,
+            checker_texture,
+        } = assets;
+        let result = Renderer::new(window, config).and_then(|mut renderer| {
+            let objects = create_objects(&mut renderer, mesh, room_texture, checker_texture)?;
+            Ok((renderer, objects))
+        });
+        match result {
+            Ok((renderer, objects)) => {
                 self.renderer = Some(renderer);
-                self.demo = Some(Demo::new());
+                self.demo = Some(Demo::new(objects));
             }
             Err(error) => self.fail(event_loop, "Failed to initialize Vulkan", error),
         }
@@ -86,8 +96,11 @@ impl Application {
         let (Some(renderer), Some(demo)) = (self.renderer.as_mut(), self.demo.as_ref()) else {
             return Ok(FrameStatus::Suspended);
         };
-        let transform = demo.transform();
-        renderer.render(&transform, &demo.camera)
+        let room_transform = demo.transform();
+        let checker_transform = demo.checker_transform();
+        renderer.set_object_transform(demo.room_object, room_transform)?;
+        renderer.set_object_transform(demo.checker_object, checker_transform)?;
+        renderer.render(&demo.camera)
     }
 
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {

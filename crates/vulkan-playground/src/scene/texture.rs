@@ -48,6 +48,17 @@ impl TextureData {
         }
         Ok(())
     }
+
+    pub(crate) fn validate_device_limits(&self, max_dimension: u32) -> Result<()> {
+        if self.width > max_dimension || self.height > max_dimension {
+            return Err(RenderError::TextureDimensionsExceedDeviceLimit {
+                width: self.width,
+                height: self.height,
+                max_dimension,
+            });
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +90,32 @@ mod tests {
             Err(RenderError::TextureDataLength {
                 actual: 15,
                 expected: 16
+            })
+        ));
+    }
+
+    #[test]
+    fn accepts_dimensions_at_the_device_limit() {
+        let data = texture(64, 64, vec![0; 64 * 64 * 4]);
+        assert!(data.validate_device_limits(64).is_ok());
+    }
+
+    #[test]
+    fn rejects_dimensions_above_the_device_limit() {
+        assert!(matches!(
+            texture(65, 64, vec![0; 65 * 64 * 4]).validate_device_limits(64),
+            Err(RenderError::TextureDimensionsExceedDeviceLimit {
+                width: 65,
+                height: 64,
+                max_dimension: 64
+            })
+        ));
+        assert!(matches!(
+            texture(64, 65, vec![0; 64 * 65 * 4]).validate_device_limits(64),
+            Err(RenderError::TextureDimensionsExceedDeviceLimit {
+                width: 64,
+                height: 65,
+                max_dimension: 64
             })
         ));
     }

@@ -1,28 +1,17 @@
 mod camera;
+mod id;
 mod material;
 mod mesh;
+mod object;
 mod shader;
 mod texture;
 
 pub use camera::{Camera, Transform};
+pub(crate) use id::ResourceId;
+pub use id::{MaterialId, MeshId, ObjectId, TextureId};
 pub use material::{AddressMode, Filter, MaterialDesc, SamplerDesc};
 pub use mesh::{MeshData, Vertex};
+pub use object::ObjectDesc;
 pub(crate) use shader::ShaderStage;
 pub use shader::{ShaderSet, ShaderSource};
 pub use texture::{TextureData, TextureFormat};
-
-use crate::error::Result;
-
-/// CPU-side description of the initial scene owned by a renderer.
-#[derive(Debug)]
-pub struct SceneDesc {
-    pub mesh: MeshData,
-    pub material: MaterialDesc,
-}
-
-impl SceneDesc {
-    pub(crate) fn validate(&self) -> Result<()> {
-        self.mesh.validate()?;
-        self.material.base_color.validate()
-    }
-}

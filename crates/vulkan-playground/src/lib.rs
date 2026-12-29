@@ -6,6 +6,6 @@ mod scene;
 pub use error::{ReflectionError, RenderError, VulkanError};
 pub use renderer::{FrameStatus, Renderer, RendererConfig};
 pub use scene::{
-    AddressMode, Camera, Filter, MaterialDesc, MeshData, SamplerDesc, SceneDesc, ShaderSet,
-    ShaderSource, TextureData, TextureFormat, Transform, Vertex,
+    AddressMode, Camera, Filter, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId,
+    SamplerDesc, ShaderSet, ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
 };

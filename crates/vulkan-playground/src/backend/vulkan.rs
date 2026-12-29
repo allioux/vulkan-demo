@@ -39,6 +39,13 @@ pub fn upload_texture(
         .ok_or(RenderError::NoUploadedTexture)
 }
 
+pub(crate) struct DrawCommand {
+    pub(crate) vertex_buffer: vk::Buffer,
+    pub(crate) index_buffer: vk::Buffer,
+    pub(crate) index_count: u32,
+    pub(crate) descriptor_set: vk::DescriptorSet,
+}
+
 pub struct PipelineDescriptor<'a> {
     pub pipeline_layout: vk::PipelineLayout,
     pub vertex_input_info: vk::PipelineVertexInputStateCreateInfo<'a>,
@@ -317,21 +324,14 @@ impl Base {
         self.swapchain_data.cleanup();
     }
 
-    // These arguments are distinct Vulkan handles used directly by the recording commands.
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_command_buffer(
+    pub(crate) fn record_command_buffer(
         &self,
         command_buffer: vk::CommandBuffer,
         image: vk::Image,
         image_view: vk::ImageView,
         graphics_pipeline: vk::Pipeline,
         pipeline_layout: vk::PipelineLayout,
-        vertex_buffers: &[vk::Buffer],
-        index_buffer: vk::Buffer,
-        index_type: vk::IndexType,
-        index_count: u32,
-        descriptor_sets: &[vk::DescriptorSet],
-        frame_index: u32,
+        draws: &[DrawCommand],
     ) -> Result<()> {
         unsafe {
             let device = &self.device_data.device;
@@ -343,8 +343,6 @@ impl Base {
             device
                 .begin_command_buffer(command_buffer, &command_buffer_begin_info)
                 .map_vk(RenderError::BeginCommandBuffer)?;
-            device.cmd_bind_vertex_buffers(command_buffer, 0, vertex_buffers, &[0]);
-            device.cmd_bind_index_buffer(command_buffer, index_buffer, 0, index_type);
 
             device.cmd_bind_pipeline(
                 command_buffer,
@@ -413,16 +411,24 @@ impl Base {
             );
 
             device.cmd_begin_rendering(command_buffer, &rendering_info);
-            device.cmd_bind_descriptor_sets(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline_layout,
-                0,
-                &[descriptor_sets[frame_index as usize]],
-                &[],
-            );
-
-            device.cmd_draw_indexed(command_buffer, index_count, 1, 0, 0, 0);
+            for draw in draws {
+                device.cmd_bind_vertex_buffers(command_buffer, 0, &[draw.vertex_buffer], &[0]);
+                device.cmd_bind_index_buffer(
+                    command_buffer,
+                    draw.index_buffer,
+                    0,
+                    vk::IndexType::UINT32,
+                );
+                device.cmd_bind_descriptor_sets(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline_layout,
+                    0,
+                    &[draw.descriptor_set],
+                    &[],
+                );
+                device.cmd_draw_indexed(command_buffer, draw.index_count, 1, 0, 0, 0);
+            }
             device.cmd_end_rendering(command_buffer);
 
             self.transition_image_layout(

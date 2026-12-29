@@ -5,8 +5,8 @@ use std::time::Instant;
 use image::ImageReader;
 use nalgebra_glm::{Mat4, Vec3};
 use vulkan_playground::{
-    Camera, MaterialDesc, MeshData, RendererConfig, SamplerDesc, SceneDesc, ShaderSet,
-    ShaderSource, TextureData, TextureFormat, Transform, Vertex,
+    Camera, MaterialDesc, MeshData, ObjectDesc, ObjectId, Renderer, RendererConfig, SamplerDesc,
+    ShaderSet, ShaderSource, TextureData, TextureFormat, Transform, Vertex,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -29,7 +29,14 @@ pub(crate) enum DemoError {
 
 pub(crate) struct DemoAssets {
     pub config: RendererConfig,
-    pub scene: SceneDesc,
+    pub mesh: MeshData,
+    pub room_texture: TextureData,
+    pub checker_texture: TextureData,
+}
+
+pub(crate) struct DemoObjects {
+    pub room: ObjectId,
+    pub checker: ObjectId,
 }
 
 fn asset_path(relative_path: &str) -> PathBuf {
@@ -49,24 +56,57 @@ impl DemoAssets {
                 "main",
             ),
         });
-        let scene = SceneDesc {
+        let room_texture = load_texture(&asset_path("textures/viking_room.png"))?;
+        Ok(Self {
+            config,
             mesh,
-            material: MaterialDesc {
-                base_color: load_texture(&asset_path("textures/viking_room.png"))?,
-                sampler: SamplerDesc::default(),
-            },
-        };
-        Ok(Self { config, scene })
+            room_texture,
+            checker_texture: checker_texture(),
+        })
     }
+}
+
+pub(crate) fn create_objects(
+    renderer: &mut Renderer,
+    mesh: MeshData,
+    room_texture: TextureData,
+    checker_texture: TextureData,
+) -> Result<DemoObjects, vulkan_playground::RenderError> {
+    let mesh = renderer.create_mesh(mesh)?;
+    let room_texture = renderer.create_texture(room_texture)?;
+    let checker_texture = renderer.create_texture(checker_texture)?;
+    let room_material = renderer.create_material(MaterialDesc {
+        base_color: room_texture,
+        sampler: SamplerDesc::default(),
+    })?;
+    let checker_material = renderer.create_material(MaterialDesc {
+        base_color: checker_texture,
+        sampler: SamplerDesc::default(),
+    })?;
+
+    let room = renderer.create_object(ObjectDesc {
+        mesh,
+        material: room_material,
+        transform: transform_from_matrix(&Mat4::identity()),
+    })?;
+    let checker = renderer.create_object(ObjectDesc {
+        mesh,
+        material: checker_material,
+        transform: make_checker_transform(),
+    })?;
+    Ok(DemoObjects { room, checker })
 }
 
 pub(crate) struct Demo {
     pub camera: Camera,
+    pub room_object: ObjectId,
+    pub checker_object: ObjectId,
+    checker_transform: Transform,
     started: Instant,
 }
 
 impl Demo {
-    pub fn new() -> Self {
+    pub fn new(objects: DemoObjects) -> Self {
         Self {
             camera: Camera {
                 eye: [2.0, 2.0, 2.0],
@@ -76,6 +116,9 @@ impl Demo {
                 near_plane: 0.1,
                 far_plane: 10.0,
             },
+            room_object: objects.room,
+            checker_object: objects.checker,
+            checker_transform: make_checker_transform(),
             started: Instant::now(),
         }
     }
@@ -88,6 +131,10 @@ impl Demo {
             &Vec3::z(),
         );
         transform_from_matrix(&model)
+    }
+
+    pub fn checker_transform(&self) -> Transform {
+        self.checker_transform
     }
 }
 
@@ -150,6 +197,35 @@ fn load_texture(path: &Path) -> Result<TextureData, DemoError> {
     })
 }
 
+fn checker_texture() -> TextureData {
+    let mut pixels = Vec::new();
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let color: [u8; 4] = if (x / 8 + y / 8) % 2 == 0 {
+                [240, 240, 240, 255]
+            } else {
+                [32, 64, 128, 255]
+            };
+            pixels.extend_from_slice(&color);
+        }
+    }
+    TextureData {
+        width: 64,
+        height: 64,
+        format: TextureFormat::Rgba8Srgb,
+        pixels,
+    }
+}
+
+fn make_checker_transform() -> Transform {
+    let mut model = Mat4::identity();
+    model[(0, 0)] = 0.35;
+    model[(1, 1)] = 0.35;
+    model[(2, 2)] = 0.35;
+    model[(0, 3)] = -1.5;
+    transform_from_matrix(&model)
+}
+
 fn transform_from_matrix(matrix: &Mat4) -> Transform {
     Transform {
         model: std::array::from_fn(|column| std::array::from_fn(|row| matrix[(row, column)])),
@@ -169,5 +245,13 @@ mod tests {
                 assert_eq!(transform.model[column][row], matrix[(row, column)]);
             }
         }
+    }
+
+    #[test]
+    fn checker_texture_has_packed_rgba_data() {
+        let texture = checker_texture();
+        assert_eq!(texture.width, 64);
+        assert_eq!(texture.height, 64);
+        assert_eq!(texture.pixels.len(), 64 * 64 * 4);
     }
 }

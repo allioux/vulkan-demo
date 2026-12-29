@@ -7,11 +7,15 @@ use winit::window::Window;
 use crate::backend::vulkan::objects::{CommandBufferList, CommandPool, FenceList, SemaphoreList};
 use crate::backend::vulkan::{Base, wait_allows_cleanup};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
-use crate::scene::{Camera, SceneDesc, ShaderSet, Transform};
+use crate::scene::{
+    Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, ShaderSet,
+    TextureData, TextureId, Transform,
+};
 
 pub(crate) mod frame;
 pub(crate) mod resources;
 pub(crate) mod scene;
+pub(crate) mod store;
 
 pub use frame::FrameStatus;
 use frame::{FrameState, complete_recreation, recreation_outcome};
@@ -51,25 +55,20 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(
-        window: Arc<Window>,
-        config: RendererConfig,
-        scene: SceneDesc,
-    ) -> std::result::Result<Self, RenderError> {
+    fn initialize(window: Arc<Window>, config: RendererConfig) -> Result<Self> {
         let RendererConfig {
             frames_in_flight,
             shaders,
         } = config;
         let in_flight_frames = frames_in_flight.get();
         shaders.validate()?;
-        scene.validate()?;
 
         let window_size = window.inner_size();
         let mut base = Base::new(window)?;
         let (command_pool, command_buffers) = create_command_resources(&base, in_flight_frames)?;
         base.enable_depth_buffering(&command_pool)?;
 
-        let scene = GpuScene::new(&base, &command_pool, shaders, scene, in_flight_frames)?;
+        let scene = GpuScene::new(&base, shaders, in_flight_frames)?;
         let (image_available_semaphores, render_finished_semaphores, in_flight_fences) =
             create_frame_synchronization(&base, in_flight_frames)?;
 
@@ -85,22 +84,62 @@ impl Renderer {
         })
     }
 
-    pub fn render(
+    pub fn new(
+        window: Arc<Window>,
+        config: RendererConfig,
+    ) -> std::result::Result<Self, RenderError> {
+        Self::initialize(window, config)
+    }
+
+    pub fn create_mesh(&mut self, data: MeshData) -> std::result::Result<MeshId, RenderError> {
+        self.scene.create_mesh(&self.base, &self.command_pool, data)
+    }
+
+    pub fn create_texture(
         &mut self,
-        transform: &Transform,
-        camera: &Camera,
-    ) -> std::result::Result<FrameStatus, RenderError> {
+        data: TextureData,
+    ) -> std::result::Result<TextureId, RenderError> {
+        self.scene
+            .create_texture(&self.base, &self.command_pool, data)
+    }
+
+    pub fn create_material(
+        &mut self,
+        desc: MaterialDesc,
+    ) -> std::result::Result<MaterialId, RenderError> {
+        self.scene
+            .create_material(&self.base, desc.base_color, desc.sampler)
+    }
+
+    pub fn create_object(
+        &mut self,
+        desc: ObjectDesc,
+    ) -> std::result::Result<ObjectId, RenderError> {
+        self.scene.create_object(&self.base, desc)
+    }
+
+    pub fn set_object_transform(
+        &mut self,
+        id: ObjectId,
+        transform: Transform,
+    ) -> std::result::Result<(), RenderError> {
+        self.scene.set_object_transform(id, transform)
+    }
+
+    pub fn render(&mut self, camera: &Camera) -> std::result::Result<FrameStatus, RenderError> {
+        self.render_scene(camera)
+    }
+
+    fn render_scene(&mut self, camera: &Camera) -> Result<FrameStatus> {
         self.frame.ensure_usable()?;
         let Some(frame_index) = self.frame.frame_index() else {
             return Ok(FrameStatus::Suspended);
         };
 
         let extent = self.base.device_data.surface_extent;
-        let uniform = GpuScene::uniform(
-            transform,
-            camera,
-            extent.width as f32 / extent.height as f32,
-        )?;
+        let uniforms = self
+            .scene
+            .uniforms(camera, extent.width as f32 / extent.height as f32)?;
 
         let device = &self.base.device_data.device;
         unsafe {
@@ -140,7 +179,7 @@ impl Renderer {
                         image_index as usize,
                         frame_index,
                     )?;
-                    self.scene.update_uniform(&uniform, frame_index);
+                    self.scene.update_uniforms(uniforms, frame_index);
 
                     let render_finished_semaphore =
                         self.render_finished_semaphores[image_index as usize];

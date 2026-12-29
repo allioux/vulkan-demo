@@ -5,6 +5,8 @@ use std::num::TryFromIntError;
 
 use ash::vk;
 
+use crate::scene::{MaterialId, MeshId, ObjectId, TextureId};
+
 /// A Vulkan status code without exposing the backend type in the public API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VulkanError(vk::Result);
@@ -55,6 +57,15 @@ pub type Result<T> = std::result::Result<T, RenderError>;
 /// Errors produced by the rendering library, grouped by the failed operation.
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
+    #[error("Invalid mesh ID: {0:?}")]
+    InvalidMeshId(MeshId),
+    #[error("Invalid texture ID: {0:?}")]
+    InvalidTextureId(TextureId),
+    #[error("Invalid material ID: {0:?}")]
+    InvalidMaterialId(MaterialId),
+    #[error("Invalid object ID: {0:?}")]
+    InvalidObjectId(ObjectId),
+
     #[error("Mesh has no vertices")]
     NoMeshVertices,
     #[error("Mesh has no indices")]
@@ -188,6 +199,14 @@ pub enum RenderError {
     CopyHostImage(#[source] VulkanError),
     #[error("Texture extent must be nonzero")]
     ZeroTextureExtent,
+    #[error(
+        "Texture dimensions {width}x{height} exceed the device limit of {max_dimension} for 2D images"
+    )]
+    TextureDimensionsExceedDeviceLimit {
+        width: u32,
+        height: u32,
+        max_dimension: u32,
+    },
     #[error("Only two-dimensional textures are supported")]
     Non2DTexture,
     #[error("Texture format {0} does not have a supported packed layout")]

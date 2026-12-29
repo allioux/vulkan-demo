@@ -44,9 +44,9 @@ impl Camera {
         let target = vec3(self.target[0], self.target[1], self.target[2]);
         let up = vec3(self.up[0], self.up[1], self.up[2]);
         let direction = target - eye;
-        if direction.norm_squared() <= f32::EPSILON
-            || up.norm_squared() <= f32::EPSILON
-            || direction.cross(&up).norm_squared() <= f32::EPSILON
+        if direction.norm() <= f32::EPSILON
+            || up.norm() <= f32::EPSILON
+            || direction.cross(&up).norm() <= f32::EPSILON
         {
             return Err(RenderError::DegenerateCamera);
         }
@@ -64,7 +64,7 @@ impl Camera {
             &vec3(self.target[0], self.target[1], self.target[2]),
             &vec3(self.up[0], self.up[1], self.up[2]),
         );
-        let mut projection = nalgebra_glm::perspective(
+        let mut projection = nalgebra_glm::perspective_rh_zo(
             aspect_ratio,
             self.fov_y_radians,
             self.near_plane,
@@ -114,16 +114,44 @@ mod tests {
     }
 
     #[test]
-    fn camera_matrices_use_the_existing_view_and_clip_convention() {
+    fn camera_matrices_use_the_existing_view_and_vulkan_clip_convention() {
         let camera = camera();
         let (view, projection) = camera.matrices(4.0 / 3.0).unwrap();
         let expected_view =
             nalgebra_glm::look_at(&vec3(2.0, 2.0, 2.0), &vec3(0.0, 0.0, 0.0), &Vec3::z());
         let mut expected_projection =
-            nalgebra_glm::perspective(4.0 / 3.0, 45.0_f32.to_radians(), 0.1, 10.0);
+            nalgebra_glm::perspective_rh_zo(4.0 / 3.0, 45.0_f32.to_radians(), 0.1, 10.0);
         expected_projection[(1, 1)] *= -1.0;
         assert_eq!(view, expected_view);
         assert_eq!(projection, expected_projection);
+    }
+
+    #[test]
+    fn camera_projection_uses_vulkan_zero_to_one_depth() {
+        let camera = camera();
+        let (_, projection) = camera.matrices(4.0 / 3.0).unwrap();
+        let depth_at = |z| {
+            let clip_z = projection[(2, 2)] * z + projection[(2, 3)];
+            let clip_w = projection[(3, 2)] * z + projection[(3, 3)];
+            clip_z / clip_w
+        };
+
+        assert!(depth_at(-camera.near_plane).abs() <= 1e-6);
+        assert!((depth_at(-camera.far_plane) - 1.0).abs() <= 1e-6);
+        assert!(depth_at(-0.15) > 0.0);
+    }
+
+    #[test]
+    fn accepts_small_but_non_degenerate_camera_distances() {
+        let mut small = camera();
+        small.eye = [0.0; 3];
+        small.target = [0.0001, 0.0, 0.0];
+        small.near_plane = 0.000001;
+        small.far_plane = 0.01;
+
+        let (view, projection) = small.matrices(1.0).unwrap();
+        assert!(view.iter().all(|value| value.is_finite()));
+        assert!(projection.iter().all(|value| value.is_finite()));
     }
 
     #[test]
@@ -153,6 +181,22 @@ mod tests {
         degenerate.target = degenerate.eye;
         assert!(matches!(
             degenerate.validate(),
+            Err(RenderError::DegenerateCamera)
+        ));
+
+        let mut zero_up = camera();
+        zero_up.up = [0.0; 3];
+        assert!(matches!(
+            zero_up.validate(),
+            Err(RenderError::DegenerateCamera)
+        ));
+
+        let mut parallel_up = camera();
+        parallel_up.eye = [0.0; 3];
+        parallel_up.target = [0.0, 0.0, 1.0];
+        parallel_up.up = [0.0, 0.0, 2.0];
+        assert!(matches!(
+            parallel_up.validate(),
             Err(RenderError::DegenerateCamera)
         ));
 
