@@ -12,6 +12,16 @@ pub struct SwapchainData {
     pub image_views: Vec<vk::ImageView>,
 }
 
+// Vulkan reports maxImageCount == 0 when there is no upper limit.
+fn choose_image_count(capabilities: &vk::SurfaceCapabilitiesKHR) -> u32 {
+    let requested = capabilities.min_image_count.saturating_add(1);
+    if capabilities.max_image_count == 0 {
+        requested
+    } else {
+        requested.min(capabilities.max_image_count)
+    }
+}
+
 impl SwapchainData {
     pub fn new(
         instance: &Instance,
@@ -27,7 +37,7 @@ impl SwapchainData {
             let surface_capabilities = surface_extension
                 .get_physical_device_surface_capabilities(physical_device, surface)?;
 
-            let desired_image_count = surface_capabilities.min_image_count + 1;
+            let desired_image_count = choose_image_count(&surface_capabilities);
 
             let pre_transform = if surface_capabilities
                 .supported_transforms
@@ -85,5 +95,41 @@ impl SwapchainData {
                 image_views,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_image_count;
+    use ash::vk;
+
+    #[test]
+    fn clamps_to_max_image_count() {
+        let capabilities = vk::SurfaceCapabilitiesKHR {
+            min_image_count: 3,
+            max_image_count: 3,
+            ..Default::default()
+        };
+        assert_eq!(choose_image_count(&capabilities), 3);
+    }
+
+    #[test]
+    fn treats_zero_max_image_count_as_unlimited() {
+        let capabilities = vk::SurfaceCapabilitiesKHR {
+            min_image_count: 2,
+            max_image_count: 0,
+            ..Default::default()
+        };
+        assert_eq!(choose_image_count(&capabilities), 3);
+    }
+
+    #[test]
+    fn adds_one_image_when_the_max_allows_it() {
+        let capabilities = vk::SurfaceCapabilitiesKHR {
+            min_image_count: 2,
+            max_image_count: 4,
+            ..Default::default()
+        };
+        assert_eq!(choose_image_count(&capabilities), 3);
     }
 }
