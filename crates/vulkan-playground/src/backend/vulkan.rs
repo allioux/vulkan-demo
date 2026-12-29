@@ -15,7 +15,7 @@ pub use swapchain_data::SwapchainData;
 pub use texture::{Texture, TextureData, upload_textures};
 
 use self::objects::{CommandPool, Instance};
-use crate::backend::vulkan::buffer::Buffer;
+use crate::backend::vulkan::buffer::{Buffer, MappedBuffer};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
 
 pub mod buffer;
@@ -558,42 +558,37 @@ impl Base {
         Image::new(Arc::clone(allocator), image_descriptor)
     }
 
-    pub fn create_and_populate_buffer<T>(
+    pub fn create_and_populate_buffer<T: Copy>(
         &self,
         command_pool: &Arc<CommandPool>,
         usage: vk::BufferUsageFlags,
         src: Vec<T>,
     ) -> Result<Buffer> {
-        unsafe {
-            let allocator = self.device_data.allocator()?;
+        let allocator = self.device_data.allocator()?;
 
-            let buffer_size = (src.len() * size_of::<T>()) as u64;
+        let buffer_size = (src.len() * size_of::<T>()) as u64;
 
-            let mut staging_buffer = Buffer::new(
-                Arc::clone(allocator),
-                buffer_size,
-                vk::BufferUsageFlags::TRANSFER_SRC,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            )?;
+        let staging_buffer = Buffer::new(
+            Arc::clone(allocator),
+            buffer_size,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        )?;
+        let mut staging_buffer = MappedBuffer::new(staging_buffer)?;
+        staging_buffer.copy_from_slice(&src)?;
+        let staging_buffer = staging_buffer.into_unmapped();
 
-            let dst = staging_buffer.map_memory::<T>()?;
+        let buffer = Buffer::new(
+            Arc::clone(allocator),
+            buffer_size,
+            vk::BufferUsageFlags::TRANSFER_DST | usage,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
 
-            std::ptr::copy_nonoverlapping(src.as_ptr(), dst.cast(), src.len());
+        self.copy_buffer(command_pool, &staging_buffer, &buffer, buffer_size)
+            .map_vk(RenderError::CopyBuffer)?;
 
-            staging_buffer.unmap_memory();
-
-            let buffer = Buffer::new(
-                Arc::clone(allocator),
-                buffer_size,
-                vk::BufferUsageFlags::TRANSFER_DST | usage,
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            )?;
-
-            self.copy_buffer(command_pool, &staging_buffer, &buffer, buffer_size)
-                .map_vk(RenderError::CopyBuffer)?;
-
-            Ok(buffer)
-        }
+        Ok(buffer)
     }
 
     pub fn begin_single_time_commands(

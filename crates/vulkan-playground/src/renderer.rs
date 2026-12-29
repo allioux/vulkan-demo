@@ -179,7 +179,7 @@ impl Renderer {
                         image_index as usize,
                         frame_index,
                     )?;
-                    self.scene.update_uniforms(uniforms, frame_index);
+                    self.scene.update_uniforms(uniforms, frame_index)?;
 
                     let render_finished_semaphore =
                         self.render_finished_semaphores[image_index as usize];

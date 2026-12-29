@@ -166,6 +166,22 @@ pub enum RenderError {
     BufferAlreadyMapped,
     #[error("Failed to map a Vulkan buffer: {0}")]
     MapBuffer(#[source] VulkanError),
+    #[error("Vulkan mapped a buffer to a null pointer")]
+    MappedBufferNullPointer,
+    #[error("Mapped buffer address {address} is not aligned to {required_alignment} bytes")]
+    MappedBufferMisalignedPointer {
+        address: usize,
+        required_alignment: usize,
+    },
+    #[error("Mapped buffer copy size overflows addressable memory")]
+    MappedBufferCopySizeOverflow,
+    #[error(
+        "Mapped buffer copy of {source_bytes} bytes exceeds the allocation size of {allocation_size} bytes"
+    )]
+    MappedBufferCopyOutOfBounds {
+        source_bytes: u64,
+        allocation_size: u64,
+    },
     #[error("Failed to create a Vulkan image: {0}")]
     CreateImage(#[source] VulkanError),
     #[error("Failed to create a Vulkan image view: {0}")]

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::buffer::Buffer;
+use crate::backend::vulkan::buffer::{Buffer, MappedBuffer};
 use crate::backend::vulkan::objects::CommandPool;
 use crate::backend::vulkan::{Base, Image, ImageDescriptor, ImageView, TransitionImageLayoutDesc};
 use crate::error::{RenderError, Result, VkResultExt};
@@ -171,20 +171,15 @@ fn create_staging_buffer(base: &Base, data: &TextureData) -> Result<Buffer> {
     let allocator = base.device_data.allocator()?;
     let buffer_size = vk::DeviceSize::try_from(data.pixels.len())
         .map_err(RenderError::TextureBufferSizeConversion)?;
-    let mut staging_buffer = Buffer::new(
+    let staging_buffer = Buffer::new(
         Arc::clone(allocator),
         buffer_size,
         vk::BufferUsageFlags::TRANSFER_SRC,
         vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
     )?;
-
-    let destination = staging_buffer.map_memory::<u8>()?;
-    unsafe {
-        std::ptr::copy_nonoverlapping(data.pixels.as_ptr(), destination, data.pixels.len());
-    }
-    staging_buffer.unmap_memory();
-
-    Ok(staging_buffer)
+    let mut staging_buffer = MappedBuffer::new(staging_buffer)?;
+    staging_buffer.copy_from_slice(&data.pixels)?;
+    Ok(staging_buffer.into_unmapped())
 }
 
 pub fn upload_textures(

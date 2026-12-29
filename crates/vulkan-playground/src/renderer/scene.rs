@@ -362,10 +362,11 @@ impl GpuScene {
         &mut self,
         uniforms: Vec<UniformBufferObject>,
         frame_index: usize,
-    ) {
+    ) -> Result<()> {
         debug_assert_eq!(self.resources.objects.len(), uniforms.len());
         for (object, uniform) in self.resources.objects.values_mut().zip(uniforms) {
-            object.update_uniform(&uniform, frame_index);
+            object.update_uniform(&uniform, frame_index)?;
         }
+        Ok(())
     }
 }
