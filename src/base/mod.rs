@@ -27,6 +27,7 @@ mod image;
 pub(crate) mod owners;
 mod surface_data;
 mod swapchain_data;
+mod swapchain_handle;
 mod texture;
 
 pub fn upload_texture(
@@ -127,6 +128,13 @@ impl TransitionImageLayoutDesc {
 struct DepthBufferingData {
     depth_image_view: ImageView,
     _depth_image: Image, // Held only for its Drop implementation.
+}
+
+fn invalidate_with_wait(wait_result: VkResult<()>, cleanup: impl FnOnce()) -> VkResult<()> {
+    if wait_allows_cleanup(&wait_result) {
+        cleanup();
+    }
+    wait_result
 }
 
 pub struct Base {
@@ -287,11 +295,10 @@ impl Base {
 
     pub fn invalidate_swapchain(&mut self) -> VkResult<()> {
         let wait_result = unsafe { self.device_data.device.device_wait_idle() };
-        if wait_allows_cleanup(&wait_result) {
+        invalidate_with_wait(wait_result, || {
             self.cleanup_depth_buffering();
             self.cleanup_swapchain();
-        }
-        wait_result
+        })
     }
 
     fn cleanup_swapchain(&mut self) {
@@ -571,33 +578,11 @@ impl Base {
         &self,
         command_pool: &Arc<CommandPool>,
     ) -> VkResult<SingleTimeCommandBuffer> {
-        unsafe {
-            let device = &self.device_data.device;
-
-            let alloc_info = vk::CommandBufferAllocateInfo::default()
-                .level(vk::CommandBufferLevel::PRIMARY)
-                .command_pool(command_pool.handle())
-                .command_buffer_count(1);
-
-            let command_buffer = device
-                .allocate_command_buffers(&alloc_info)?
-                .into_iter()
-                .next()
-                .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
-            let command_buffer = SingleTimeCommandBuffer::from_vulkan(
-                Arc::clone(device),
-                self.present_queue,
-                Arc::clone(command_pool),
-                command_buffer,
-            );
-
-            let begin_info = vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-
-            device.begin_command_buffer(command_buffer.handle(), &begin_info)?;
-
-            Ok(command_buffer)
-        }
+        SingleTimeCommandBuffer::allocate_and_begin(
+            Arc::clone(&self.device_data.device),
+            self.present_queue,
+            Arc::clone(command_pool),
+        )
     }
 
     pub fn end_single_time_commands(
@@ -806,7 +791,7 @@ impl Base {
 
         let depth_image_view = ImageView::new(
             &self.device_data.device,
-            depth_image.image,
+            &depth_image,
             depth_format,
             aspect_mask,
         )?;
@@ -822,10 +807,45 @@ impl Drop for Base {
     fn drop(&mut self) {
         if let Err(error) = self.invalidate_swapchain() {
             if error != vk::Result::ERROR_DEVICE_LOST {
-                // The driver returned an unspecified wait error. Destroying fields
-                // could free pending resources, so stop instead of risking that.
+                // This wait result does not establish that the device is idle.
+                // Destroying fields could free pending resources, so fail fast.
                 std::process::abort();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use ash::vk;
+
+    use super::invalidate_with_wait;
+
+    #[test]
+    fn invalidation_cleanup_requires_cleanup_safe_wait() {
+        for wait_result in [Ok(()), Err(vk::Result::ERROR_DEVICE_LOST)] {
+            let cleanup_calls = Cell::new(0);
+            let result = invalidate_with_wait(wait_result, || {
+                cleanup_calls.set(cleanup_calls.get() + 1);
+            });
+
+            assert_eq!(result, wait_result);
+            assert_eq!(cleanup_calls.get(), 1);
+        }
+
+        for wait_result in [
+            Err(vk::Result::ERROR_UNKNOWN),
+            Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY),
+        ] {
+            let cleanup_calls = Cell::new(0);
+            let result = invalidate_with_wait(wait_result, || {
+                cleanup_calls.set(cleanup_calls.get() + 1);
+            });
+
+            assert_eq!(result, wait_result);
+            assert_eq!(cleanup_calls.get(), 0);
         }
     }
 }

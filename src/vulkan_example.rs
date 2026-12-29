@@ -48,37 +48,89 @@ impl Error for RecreatePending {
 
 #[derive(Debug)]
 struct FatalRecreationError {
-    error: Box<dyn Error>,
+    primary: Box<dyn Error>,
+    cleanup: vk::Result,
 }
 
 impl FatalRecreationError {
-    fn new(error: vk::Result) -> Self {
-        Self {
-            error: Box::new(error),
-        }
+    fn new(primary: Box<dyn Error>, cleanup: vk::Result) -> Self {
+        Self { primary, cleanup }
     }
 }
 
 impl std::fmt::Display for FatalRecreationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "Fatal swapchain cleanup error: {}", self.error)
+        write!(
+            formatter,
+            "Fatal swapchain cleanup error: {}; primary recreation error: {}",
+            self.cleanup, self.primary
+        )
     }
 }
 
 impl Error for FatalRecreationError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(self.error.as_ref())
+        Some(self.primary.as_ref())
     }
 }
 
 fn is_fatal_recreation_error(error: &(dyn Error + 'static)) -> bool {
-    error.downcast_ref::<FatalRecreationError>().is_some()
-        || error.downcast_ref::<vk::Result>().is_some_and(|result| {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if error.downcast_ref::<FatalRecreationError>().is_some() {
+            return true;
+        }
+        if error.downcast_ref::<vk::Result>().is_some_and(|result| {
             matches!(
                 *result,
                 vk::Result::ERROR_DEVICE_LOST | vk::Result::ERROR_SURFACE_LOST_KHR
             )
-        })
+        }) {
+            return true;
+        }
+        current = error.source();
+    }
+    false
+}
+
+fn complete_recreation(
+    result: Result<bool, Box<dyn Error>>,
+    invalidate: impl FnOnce() -> Result<(), vk::Result>,
+) -> Result<bool, Box<dyn Error>> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(primary_error) => {
+            // Do not leave a new swapchain generation paired with old semaphores.
+            // The next nonzero resize performs a complete recreation.
+            match invalidate() {
+                Ok(()) => Err(primary_error),
+                Err(cleanup_error) => Err(Box::new(FatalRecreationError::new(
+                    primary_error,
+                    cleanup_error,
+                ))),
+            }
+        }
+    }
+}
+
+fn create_handles<T, L: Extend<T>>(
+    mut handles: L,
+    count: usize,
+    mut create: impl FnMut() -> Result<T, vk::Result>,
+) -> Result<L, vk::Result> {
+    for _ in 0..count {
+        handles.extend([create()?]);
+    }
+    Ok(handles)
+}
+
+fn recreation_outcome(result: Result<bool, Box<dyn Error>>) -> (bool, Result<(), Box<dyn Error>>) {
+    match result {
+        Ok(true) => (false, Ok(())),
+        Ok(false) => (true, Ok(())),
+        Err(error) if is_fatal_recreation_error(error.as_ref()) => (true, Err(error)),
+        Err(error) => (true, Err(Box::new(RecreatePending::new(error)))),
+    }
 }
 
 #[repr(C)]
@@ -172,14 +224,11 @@ impl VulkanExample {
         let device = &base.device_data.device;
         let semaphore_info = vk::SemaphoreCreateInfo::default();
         let image_count = base.swapchain_data.images.len();
-        let mut semaphores = SemaphoreList::new(device);
+        let semaphores = SemaphoreList::new(device);
 
-        for _ in 0..image_count {
-            let semaphore = unsafe { device.create_semaphore(&semaphore_info, None) }?;
-            semaphores.push(semaphore);
-        }
-
-        Ok(semaphores)
+        Ok(create_handles(semaphores, image_count, || unsafe {
+            device.create_semaphore(&semaphore_info, None)
+        })?)
     }
 
     pub fn new(window: Arc<Window>) -> Result<VulkanExample, Box<dyn Error>> {
@@ -401,6 +450,7 @@ impl VulkanExample {
             let descriptor_sets = DescriptorSetList::new(
                 &base.device_data.device,
                 &descriptor_pool,
+                &descriptor_set_layout,
                 base.device_data
                     .device
                     .allocate_descriptor_sets(&descriptor_set_allocate_info)?,
@@ -722,24 +772,9 @@ impl VulkanExample {
     }
 
     fn recreate_swapchain(&mut self, window_size: PhysicalSize<u32>) -> Result<(), Box<dyn Error>> {
-        match self.try_recreate_swapchain(window_size) {
-            Ok(true) => {
-                self.is_suspended = false;
-                Ok(())
-            }
-            Ok(false) => {
-                self.is_suspended = true;
-                Ok(())
-            }
-            Err(error) => {
-                self.is_suspended = true;
-                if is_fatal_recreation_error(error.as_ref()) {
-                    Err(error)
-                } else {
-                    Err(Box::new(RecreatePending::new(error)))
-                }
-            }
-        }
+        let (is_suspended, result) = recreation_outcome(self.try_recreate_swapchain(window_size));
+        self.is_suspended = is_suspended;
+        result
     }
 
     fn try_recreate_swapchain(
@@ -747,14 +782,7 @@ impl VulkanExample {
         window_size: PhysicalSize<u32>,
     ) -> Result<bool, Box<dyn Error>> {
         let result = self.recreate_swapchain_inner(window_size);
-        if result.is_err() {
-            // Do not leave a new swapchain generation paired with old semaphores.
-            // The next nonzero resize performs a complete recreation.
-            if let Err(cleanup_error) = self.base.invalidate_swapchain() {
-                return Err(Box::new(FatalRecreationError::new(cleanup_error)));
-            }
-        }
-        result
+        complete_recreation(result, || self.base.invalidate_swapchain())
     }
 
     fn recreate_swapchain_inner(
@@ -802,8 +830,219 @@ impl Drop for VulkanExample {
 
 #[cfg(test)]
 mod tests {
-    use super::is_fatal_recreation_error;
+    use std::{cell::RefCell, error::Error, rc::Rc};
+
     use ash::vk;
+
+    use super::{
+        complete_recreation, create_handles, is_fatal_recreation_error, recreation_outcome,
+        FatalRecreationError, RecreatePending,
+    };
+
+    fn expect_error<T>(result: Result<T, Box<dyn Error>>) -> Box<dyn Error> {
+        match result {
+            Ok(_) => panic!("operation unexpectedly succeeded"),
+            Err(error) => error,
+        }
+    }
+
+    fn expect_vk_error(error: &(dyn Error + 'static), expected: vk::Result) {
+        assert_eq!(error.downcast_ref::<vk::Result>(), Some(&expected));
+    }
+
+    fn expect_fatal_errors(
+        error: &(dyn Error + 'static),
+        expected_primary: vk::Result,
+        expected_cleanup: vk::Result,
+    ) {
+        let fatal = error
+            .downcast_ref::<FatalRecreationError>()
+            .expect("expected a fatal recreation error");
+        expect_vk_error(fatal.primary.as_ref(), expected_primary);
+        assert_eq!(fatal.cleanup, expected_cleanup);
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum HandleEvent {
+        Create(u32),
+        Destroy(u32),
+    }
+
+    struct MockHandle {
+        id: u32,
+        events: Rc<RefCell<Vec<HandleEvent>>>,
+    }
+
+    impl Drop for MockHandle {
+        fn drop(&mut self) {
+            self.events.borrow_mut().push(HandleEvent::Destroy(self.id));
+        }
+    }
+
+    #[test]
+    fn successful_and_suspended_recreation_skip_invalidation() {
+        for expected in [true, false] {
+            let mut invalidate_calls = 0;
+            let result = complete_recreation(Ok(expected), || {
+                invalidate_calls += 1;
+                Ok(())
+            });
+
+            assert!(matches!(result, Ok(value) if value == expected));
+            assert_eq!(invalidate_calls, 0);
+        }
+    }
+
+    #[test]
+    fn allocation_failure_is_preserved_when_invalidation_succeeds() {
+        let mut invalidate_calls = 0;
+        let result = complete_recreation(
+            Err(Box::new(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)),
+            || {
+                invalidate_calls += 1;
+                Ok(())
+            },
+        );
+
+        let error = expect_error(result);
+        expect_vk_error(error.as_ref(), vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert!(!is_fatal_recreation_error(error.as_ref()));
+        assert_eq!(invalidate_calls, 1);
+    }
+
+    #[test]
+    fn device_loss_during_invalidation_takes_precedence() {
+        let mut invalidate_calls = 0;
+        let result = complete_recreation(
+            Err(Box::new(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)),
+            || {
+                invalidate_calls += 1;
+                Err(vk::Result::ERROR_DEVICE_LOST)
+            },
+        );
+
+        let error = expect_error(result);
+        expect_fatal_errors(
+            error.as_ref(),
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+            vk::Result::ERROR_DEVICE_LOST,
+        );
+        assert_eq!(invalidate_calls, 1);
+    }
+
+    #[test]
+    fn unknown_invalidation_error_takes_precedence() {
+        let mut invalidate_calls = 0;
+        let result = complete_recreation(
+            Err(Box::new(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)),
+            || {
+                invalidate_calls += 1;
+                Err(vk::Result::ERROR_UNKNOWN)
+            },
+        );
+
+        let error = expect_error(result);
+        expect_fatal_errors(
+            error.as_ref(),
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+            vk::Result::ERROR_UNKNOWN,
+        );
+        assert_eq!(invalidate_calls, 1);
+    }
+
+    #[test]
+    fn original_device_loss_is_preserved_when_invalidation_succeeds() {
+        let mut invalidate_calls = 0;
+        let result = complete_recreation(Err(Box::new(vk::Result::ERROR_DEVICE_LOST)), || {
+            invalidate_calls += 1;
+            Ok(())
+        });
+
+        let error = expect_error(result);
+        expect_vk_error(error.as_ref(), vk::Result::ERROR_DEVICE_LOST);
+        assert_eq!(invalidate_calls, 1);
+    }
+
+    #[test]
+    fn semaphore_creation_failure_destroys_prior_handles() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let create_events = Rc::clone(&events);
+        let handle_events = Rc::clone(&events);
+        let mut next_id = 0_u32;
+
+        let result = create_handles(Vec::new(), 3, move || {
+            next_id += 1;
+            let id = next_id;
+            create_events.borrow_mut().push(HandleEvent::Create(id));
+            if id == 2 {
+                Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)
+            } else {
+                Ok(MockHandle {
+                    id,
+                    events: Rc::clone(&handle_events),
+                })
+            }
+        });
+
+        let Err(error) = result else {
+            panic!("semaphore creation unexpectedly succeeded");
+        };
+        assert_eq!(error, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                HandleEvent::Create(1),
+                HandleEvent::Create(2),
+                HandleEvent::Destroy(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn recreation_outcome_maps_success_and_suspension() {
+        for (input, expected_suspended) in [(true, false), (false, true)] {
+            let (is_suspended, result) = recreation_outcome(Ok(input));
+
+            assert_eq!(is_suspended, expected_suspended);
+            assert!(result.is_ok());
+        }
+    }
+
+    #[test]
+    fn recreation_outcome_wraps_retryable_errors() {
+        let (is_suspended, result) =
+            recreation_outcome(Err(Box::new(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)));
+
+        assert!(is_suspended);
+        let error = expect_error(result);
+        let pending = error
+            .downcast_ref::<RecreatePending>()
+            .expect("expected a retryable recreation error");
+        expect_vk_error(
+            pending.error.as_ref(),
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+        );
+    }
+
+    #[test]
+    fn recreation_outcome_preserves_fatal_errors() {
+        let (is_suspended, result) =
+            recreation_outcome(Err(Box::new(vk::Result::ERROR_DEVICE_LOST)));
+
+        assert!(is_suspended);
+        let error = expect_error(result);
+        assert!(error.downcast_ref::<RecreatePending>().is_none());
+        expect_vk_error(error.as_ref(), vk::Result::ERROR_DEVICE_LOST);
+    }
+
+    #[test]
+    fn fatal_classification_walks_error_sources() {
+        let fatal = RecreatePending::new(Box::new(vk::Result::ERROR_DEVICE_LOST));
+        let retryable = RecreatePending::new(Box::new(vk::Result::ERROR_OUT_OF_HOST_MEMORY));
+
+        assert!(is_fatal_recreation_error(&fatal));
+        assert!(!is_fatal_recreation_error(&retryable));
+    }
 
     #[test]
     fn device_and_surface_loss_are_fatal() {

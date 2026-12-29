@@ -188,6 +188,14 @@ macro_rules! device_handle_list {
             }
         }
 
+        impl Extend<$handle_type> for $name {
+            fn extend<T: IntoIterator<Item = $handle_type>>(&mut self, iter: T) {
+                for handle in iter {
+                    self.push(handle);
+                }
+            }
+        }
+
         impl Deref for $name {
             type Target = [$handle_type];
 
@@ -256,6 +264,8 @@ impl Drop for CommandBufferList {
 pub struct DescriptorSetList {
     device: Arc<Device>,
     descriptor_pool: Arc<DescriptorPool>,
+    // Descriptor sets can access their layout allocation input for their entire lifetime.
+    _layout: Arc<DescriptorSetLayout>,
     handles: Vec<vk::DescriptorSet>,
 }
 
@@ -263,28 +273,29 @@ impl DescriptorSetList {
     pub fn new(
         device: &Arc<Device>,
         descriptor_pool: &Arc<DescriptorPool>,
+        layout: &Arc<DescriptorSetLayout>,
         handles: Vec<vk::DescriptorSet>,
     ) -> Self {
         Self {
             device: Arc::clone(device),
             descriptor_pool: Arc::clone(descriptor_pool),
+            _layout: Arc::clone(layout),
             handles,
         }
     }
 
-    pub fn cleanup(&mut self) {
+    fn cleanup(&mut self) -> ash::VkResult<()> {
         if self.handles.is_empty() {
-            return;
+            return Ok(());
         }
 
         let result = unsafe {
             self.device
                 .free_descriptor_sets(self.descriptor_pool.handle(), &self.handles)
         };
+        // The specification invalidates the sets after this call, even on error.
         self.handles.clear();
-        if let Err(error) = result {
-            eprintln!("Failed to free descriptor sets: {error}");
-        }
+        result
     }
 }
 
@@ -298,6 +309,8 @@ impl Deref for DescriptorSetList {
 
 impl Drop for DescriptorSetList {
     fn drop(&mut self) {
-        self.cleanup();
+        if let Err(error) = self.cleanup() {
+            eprintln!("Failed to free descriptor sets: {error}");
+        }
     }
 }

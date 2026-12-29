@@ -1,20 +1,18 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use ash::khr::swapchain;
-use ash::vk;
+use ash::{khr::swapchain, vk, VkResult};
 
-use super::image::ImageView;
-use super::owners::{Device, Instance};
+use super::owners::Instance;
+use super::swapchain_handle::{Swapchain, SwapchainImageView};
 use super::{DeviceData, SurfaceData};
 
 pub struct SwapchainData {
     pub swapchain_extension: swapchain::Device,
     pub swapchain: vk::SwapchainKHR,
     pub images: Vec<vk::Image>,
-    pub image_views: Vec<ImageView>,
-    device: Arc<Device>,
-    _surface: Arc<SurfaceData>,
+    pub image_views: Vec<SwapchainImageView>,
+    swapchain_owner: Option<Arc<Swapchain>>,
 }
 
 // Vulkan reports maxImageCount == 0 when there is no upper limit.
@@ -25,6 +23,18 @@ fn choose_image_count(capabilities: &vk::SurfaceCapabilitiesKHR) -> u32 {
     } else {
         requested.min(capabilities.max_image_count)
     }
+}
+
+fn initialize_swapchain_images<I: Copy, T>(
+    enumerate: impl FnOnce() -> VkResult<Vec<I>>,
+    mut create_view: impl FnMut(I) -> VkResult<T>,
+) -> VkResult<(Vec<I>, Vec<T>)> {
+    let images = enumerate()?;
+    let mut views = Vec::with_capacity(images.len());
+    for &image in &images {
+        views.push(create_view(image)?);
+    }
+    Ok((images, views))
 }
 
 impl SwapchainData {
@@ -81,28 +91,33 @@ impl SwapchainData {
                 .image_array_layers(1);
 
             let swapchain = swapchain_extension.create_swapchain(&swapchain_create_info, None)?;
+            let swapchain_owner =
+                Swapchain::new(device, surface_data, swapchain_extension.clone(), swapchain);
             let mut swapchain_data = SwapchainData {
                 swapchain_extension,
                 swapchain,
                 images: Vec::new(),
                 image_views: Vec::new(),
-                device: Arc::clone(device),
-                _surface: Arc::clone(surface_data),
+                swapchain_owner: Some(Arc::clone(&swapchain_owner)),
             };
 
-            swapchain_data.images = swapchain_data
-                .swapchain_extension
-                .get_swapchain_images(swapchain)?;
-
-            for &image in &swapchain_data.images {
-                let view = ImageView::new(
-                    &swapchain_data.device,
-                    image,
-                    surface_format.format,
-                    vk::ImageAspectFlags::COLOR,
-                )?;
-                swapchain_data.image_views.push(view);
-            }
+            let (images, image_views) = initialize_swapchain_images(
+                || {
+                    swapchain_data
+                        .swapchain_extension
+                        .get_swapchain_images(swapchain)
+                },
+                |image| {
+                    SwapchainImageView::new(
+                        &swapchain_owner,
+                        image,
+                        surface_format.format,
+                        vk::ImageAspectFlags::COLOR,
+                    )
+                },
+            )?;
+            swapchain_data.images = images;
+            swapchain_data.image_views = image_views;
 
             Ok(swapchain_data)
         }
@@ -112,14 +127,8 @@ impl SwapchainData {
         // Views must be destroyed before their parent swapchain.
         self.image_views.clear();
         self.images.clear();
-
-        if self.swapchain != vk::SwapchainKHR::null() {
-            unsafe {
-                self.swapchain_extension
-                    .destroy_swapchain(self.swapchain, None);
-            }
-            self.swapchain = vk::SwapchainKHR::null();
-        }
+        self.swapchain = vk::SwapchainKHR::null();
+        drop(self.swapchain_owner.take());
     }
 }
 
@@ -131,8 +140,36 @@ impl Drop for SwapchainData {
 
 #[cfg(test)]
 mod tests {
-    use super::choose_image_count;
-    use ash::vk;
+    use std::{cell::RefCell, rc::Rc};
+
+    use ash::{vk, VkResult};
+
+    use super::{choose_image_count, initialize_swapchain_images};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Event {
+        Enumerate,
+        Create(u32),
+        Destroy(u32),
+    }
+
+    struct MockView {
+        id: u32,
+        events: Rc<RefCell<Vec<Event>>>,
+    }
+
+    impl Drop for MockView {
+        fn drop(&mut self) {
+            self.events.borrow_mut().push(Event::Destroy(self.id));
+        }
+    }
+
+    fn assert_error<T>(result: VkResult<T>, expected: vk::Result) {
+        match result {
+            Ok(_) => panic!("operation unexpectedly succeeded"),
+            Err(error) => assert_eq!(error, expected),
+        }
+    }
 
     #[test]
     fn clamps_to_max_image_count() {
@@ -162,5 +199,58 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(choose_image_count(&capabilities), 3);
+    }
+
+    #[test]
+    fn enumeration_failure_creates_no_views() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let enumerate_events = Rc::clone(&events);
+
+        let result = initialize_swapchain_images(
+            || -> VkResult<Vec<u32>> {
+                enumerate_events.borrow_mut().push(Event::Enumerate);
+                Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)
+            },
+            |_| -> VkResult<MockView> { panic!("view creation should not be called") },
+        );
+
+        assert_error(result, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert_eq!(*events.borrow(), vec![Event::Enumerate]);
+    }
+
+    #[test]
+    fn view_failure_destroys_prior_views_and_stops_creation() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let enumerate_events = Rc::clone(&events);
+        let view_events = Rc::clone(&events);
+
+        let result = initialize_swapchain_images(
+            || -> VkResult<Vec<u32>> {
+                enumerate_events.borrow_mut().push(Event::Enumerate);
+                Ok(vec![1, 2, 3])
+            },
+            |image: u32| -> VkResult<MockView> {
+                view_events.borrow_mut().push(Event::Create(image));
+                if image == 2 {
+                    Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)
+                } else {
+                    Ok(MockView {
+                        id: image,
+                        events: Rc::clone(&view_events),
+                    })
+                }
+            },
+        );
+
+        assert_error(result, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                Event::Enumerate,
+                Event::Create(1),
+                Event::Create(2),
+                Event::Destroy(1),
+            ]
+        );
     }
 }

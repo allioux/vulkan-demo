@@ -7,6 +7,8 @@ use super::owners::{CommandPool, Device};
 pub trait CommandOps {
     type Handle: Copy;
 
+    fn allocate(&mut self) -> VkResult<Self::Handle>;
+    fn begin(&mut self, handle: Self::Handle) -> VkResult<()>;
     fn end(&mut self, handle: Self::Handle) -> VkResult<()>;
     fn submit(&mut self, handle: Self::Handle) -> VkResult<()>;
     fn wait_idle(&mut self) -> VkResult<()>;
@@ -21,6 +23,27 @@ pub struct AshCommandOps {
 
 impl CommandOps for AshCommandOps {
     type Handle = vk::CommandBuffer;
+
+    fn allocate(&mut self) -> VkResult<Self::Handle> {
+        let alloc_info = vk::CommandBufferAllocateInfo::default()
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_pool(self.command_pool.handle())
+            .command_buffer_count(1);
+
+        unsafe {
+            self.device
+                .allocate_command_buffers(&alloc_info)?
+                .into_iter()
+                .next()
+                .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)
+        }
+    }
+
+    fn begin(&mut self, handle: Self::Handle) -> VkResult<()> {
+        let begin_info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        unsafe { self.device.begin_command_buffer(handle, &begin_info) }
+    }
 
     fn end(&mut self, handle: Self::Handle) -> VkResult<()> {
         unsafe { self.device.end_command_buffer(handle) }
@@ -58,24 +81,27 @@ pub struct CommandBufferGuard<O: CommandOps> {
 pub type SingleTimeCommandBuffer = CommandBufferGuard<AshCommandOps>;
 
 impl CommandBufferGuard<AshCommandOps> {
-    pub fn from_vulkan(
+    pub fn allocate_and_begin(
         device: Arc<Device>,
         queue: vk::Queue,
         command_pool: Arc<CommandPool>,
-        command_buffer: vk::CommandBuffer,
-    ) -> Self {
-        Self::new(
-            AshCommandOps {
-                device,
-                queue,
-                command_pool,
-            },
-            command_buffer,
-        )
+    ) -> VkResult<Self> {
+        Self::from_ops(AshCommandOps {
+            device,
+            queue,
+            command_pool,
+        })
     }
 }
 
 impl<O: CommandOps> CommandBufferGuard<O> {
+    fn from_ops(mut ops: O) -> VkResult<Self> {
+        let command_buffer = ops.allocate()?;
+        let mut guard = Self::new(ops, command_buffer);
+        guard.ops.begin(command_buffer)?;
+        Ok(guard)
+    }
+
     fn new(ops: O, command_buffer: O::Handle) -> Self {
         Self {
             ops,
@@ -107,9 +133,9 @@ impl<O: CommandOps> Drop for CommandBufferGuard<O> {
             let wait_result = self.ops.wait_idle();
             if !wait_allows_cleanup(&wait_result) {
                 // Freeing a pending command buffer is invalid, but returning would
-                // unwind and destroy the resources it references. Vulkan specifies
-                // only success and DEVICE_LOST for this wait, so stop on any other
-                // result instead of risking either kind of invalid destruction.
+                // unwind and destroy the resources it references. Other wait results
+                // do not establish that the queue is idle, so fail fast rather than
+                // risk invalid destruction.
                 std::process::abort();
             }
         }
@@ -137,6 +163,8 @@ mod tests {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Event {
+        Allocate,
+        Begin,
         End,
         Submit,
         Wait,
@@ -146,6 +174,8 @@ mod tests {
 
     struct MockState {
         events: Vec<Event>,
+        allocate_result: VkResult<u32>,
+        begin_result: VkResult<()>,
         end_result: VkResult<()>,
         submit_result: VkResult<()>,
         wait_results: VecDeque<VkResult<()>>,
@@ -155,6 +185,8 @@ mod tests {
         fn default() -> Self {
             Self {
                 events: Vec::new(),
+                allocate_result: Ok(7),
+                begin_result: Ok(()),
                 end_result: Ok(()),
                 submit_result: Ok(()),
                 wait_results: VecDeque::new(),
@@ -166,6 +198,18 @@ mod tests {
 
     impl CommandOps for MockOps {
         type Handle = u32;
+
+        fn allocate(&mut self) -> VkResult<Self::Handle> {
+            let mut state = self.0.borrow_mut();
+            state.events.push(Event::Allocate);
+            state.allocate_result
+        }
+
+        fn begin(&mut self, _handle: Self::Handle) -> VkResult<()> {
+            let mut state = self.0.borrow_mut();
+            state.events.push(Event::Begin);
+            state.begin_result
+        }
 
         fn end(&mut self, _handle: Self::Handle) -> VkResult<()> {
             let mut state = self.0.borrow_mut();
@@ -206,8 +250,60 @@ mod tests {
         CommandBufferGuard::new(MockOps(Rc::clone(state)), 7)
     }
 
+    fn allocate_and_begin(state: &Rc<RefCell<MockState>>) -> VkResult<CommandBufferGuard<MockOps>> {
+        CommandBufferGuard::from_ops(MockOps(Rc::clone(state)))
+    }
+
+    fn assert_error<T>(result: VkResult<T>, expected: vk::Result) {
+        match result {
+            Ok(_) => panic!("operation unexpectedly succeeded"),
+            Err(error) => assert_eq!(error, expected),
+        }
+    }
+
     fn events(state: &Rc<RefCell<MockState>>) -> Vec<Event> {
         state.borrow().events.clone()
+    }
+
+    #[test]
+    fn allocation_failure_returns_without_freeing_a_handle() {
+        let state = state();
+        state.borrow_mut().allocate_result = Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+
+        let result = allocate_and_begin(&state);
+
+        assert_error(result, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert_eq!(events(&state), vec![Event::Allocate]);
+    }
+
+    #[test]
+    fn begin_failure_frees_before_resource_drop() {
+        let state = state();
+        state.borrow_mut().begin_result = Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+        let resource = DropSpy(Rc::clone(&state));
+
+        let result = allocate_and_begin(&state);
+        drop(resource);
+
+        assert_error(result, vk::Result::ERROR_INITIALIZATION_FAILED);
+        assert_eq!(
+            events(&state),
+            vec![Event::Allocate, Event::Begin, Event::Free, Event::Resource]
+        );
+    }
+
+    #[test]
+    fn successful_allocation_and_begin_free_exactly_once() {
+        let state = state();
+
+        let guard = allocate_and_begin(&state).unwrap();
+        assert_eq!(guard.handle(), 7);
+        drop(guard);
+
+        assert_eq!(
+            events(&state),
+            vec![Event::Allocate, Event::Begin, Event::Free]
+        );
     }
 
     #[test]
@@ -282,12 +378,11 @@ mod tests {
     #[test]
     fn unresolved_wait_is_retried_before_freeing() {
         let state = state();
-        state.borrow_mut().wait_results =
-            VecDeque::from([Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY), Ok(())]);
+        state.borrow_mut().wait_results = VecDeque::from([Err(vk::Result::ERROR_UNKNOWN), Ok(())]);
 
         let result = guard(&state).submit_and_wait();
 
-        assert_eq!(result, Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY));
+        assert_eq!(result, Err(vk::Result::ERROR_UNKNOWN));
         assert_eq!(
             events(&state),
             vec![
@@ -309,8 +404,8 @@ mod tests {
         if std::env::var_os(CHILD_ENV).is_some() {
             let state = state();
             state.borrow_mut().wait_results = VecDeque::from([
-                Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY),
-                Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY),
+                Err(vk::Result::ERROR_UNKNOWN),
+                Err(vk::Result::ERROR_UNKNOWN),
             ]);
 
             let result = guard(&state).submit_and_wait();

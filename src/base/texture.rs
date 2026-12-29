@@ -313,7 +313,7 @@ pub fn upload_textures(
 
             let view = ImageView::new(
                 &base.device_data.device,
-                image.image,
+                &image,
                 format,
                 vk::ImageAspectFlags::COLOR,
             )?;
