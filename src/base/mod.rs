@@ -1,9 +1,9 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use ash::khr::get_physical_device_properties2;
-use ash::prelude::VkResult;
-use ash::{ext::debug_utils, vk, Entry, Instance};
+use ash::khr::portability_enumeration;
+use ash::vk::TaggedStructure;
+use ash::{ext::debug_utils, vk, Entry, Instance, VkResult};
 use simple_error::bail;
 use winit::dpi::PhysicalSize;
 use winit::{raw_window_handle::HasDisplayHandle, window::Window};
@@ -16,6 +16,7 @@ pub use swapchain_data::SwapchainData;
 use crate::base::buffer::Buffer;
 
 pub mod buffer;
+mod capabilities;
 mod device_data;
 mod image;
 mod surface_data;
@@ -31,10 +32,10 @@ pub struct PipelineDescriptor<'a> {
 pub struct TransitionImageLayoutDesc {
     pub old_layout: vk::ImageLayout,
     pub new_layout: vk::ImageLayout,
-    pub src_access_mask: vk::AccessFlags,
-    pub dst_access_mask: vk::AccessFlags,
-    pub src_stage_mask: vk::PipelineStageFlags,
-    pub dst_stage_mask: vk::PipelineStageFlags,
+    pub src_access_mask: vk::AccessFlags2,
+    pub dst_access_mask: vk::AccessFlags2,
+    pub src_stage_mask: vk::PipelineStageFlags2,
+    pub dst_stage_mask: vk::PipelineStageFlags2,
 }
 
 impl TransitionImageLayoutDesc {
@@ -48,9 +49,9 @@ impl TransitionImageLayoutDesc {
             Ok(TransitionImageLayoutDesc {
                 old_layout,
                 new_layout,
-                dst_access_mask: vk::AccessFlags::TRANSFER_WRITE,
-                src_stage_mask: vk::PipelineStageFlags::TOP_OF_PIPE,
-                dst_stage_mask: vk::PipelineStageFlags::TRANSFER,
+                dst_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
+                src_stage_mask: vk::PipelineStageFlags2::TOP_OF_PIPE,
+                dst_stage_mask: vk::PipelineStageFlags2::TRANSFER,
                 ..Default::default()
             })
         } else if old_layout == vk::ImageLayout::TRANSFER_DST_OPTIMAL
@@ -59,10 +60,10 @@ impl TransitionImageLayoutDesc {
             Ok(TransitionImageLayoutDesc {
                 old_layout,
                 new_layout,
-                src_access_mask: vk::AccessFlags::TRANSFER_WRITE,
-                dst_access_mask: vk::AccessFlags::SHADER_READ,
-                src_stage_mask: vk::PipelineStageFlags::TRANSFER,
-                dst_stage_mask: vk::PipelineStageFlags::FRAGMENT_SHADER,
+                src_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
+                dst_access_mask: vk::AccessFlags2::SHADER_READ,
+                src_stage_mask: vk::PipelineStageFlags2::TRANSFER,
+                dst_stage_mask: vk::PipelineStageFlags2::FRAGMENT_SHADER,
             })
         } else if old_layout == vk::ImageLayout::UNDEFINED
             && new_layout == vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
@@ -70,9 +71,9 @@ impl TransitionImageLayoutDesc {
             Ok(TransitionImageLayoutDesc {
                 old_layout,
                 new_layout,
-                dst_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                src_stage_mask: vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                dst_stage_mask: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                dst_access_mask: vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                src_stage_mask: vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                dst_stage_mask: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                 ..Default::default()
             })
         } else if old_layout == vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
@@ -81,9 +82,9 @@ impl TransitionImageLayoutDesc {
             Ok(TransitionImageLayoutDesc {
                 old_layout,
                 new_layout,
-                src_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                src_stage_mask: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                dst_stage_mask: vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                src_access_mask: vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                src_stage_mask: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                dst_stage_mask: vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
                 ..Default::default()
             })
         } else if old_layout == vk::ImageLayout::UNDEFINED
@@ -92,12 +93,12 @@ impl TransitionImageLayoutDesc {
             Ok(TransitionImageLayoutDesc {
                 old_layout,
                 new_layout,
-                src_access_mask: vk::AccessFlags::empty(),
-                dst_access_mask: vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
-                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                src_stage_mask: vk::PipelineStageFlags::TOP_OF_PIPE,
-                dst_stage_mask: vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
-                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                src_access_mask: vk::AccessFlags2::empty(),
+                dst_access_mask: vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                    | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                src_stage_mask: vk::PipelineStageFlags2::TOP_OF_PIPE,
+                dst_stage_mask: vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
             })
         } else {
             Err("Image layout transition not supported.".into())
@@ -123,30 +124,41 @@ pub struct Base {
 impl Base {
     pub fn new(window: Arc<Window>) -> Result<Base, Box<dyn Error>> {
         unsafe {
-            let app_info =
-                vk::ApplicationInfo::default().api_version(vk::make_api_version(0, 1, 2, 283));
+            let entry = Entry::linked();
+            let app_info = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_4);
 
-            let layers_names_raw = if cfg!(debug_assertions) {
-                let layer_names = [c"VK_LAYER_KHRONOS_validation"];
-
-                layer_names
-                    .iter()
-                    .map(|raw_name| raw_name.as_ptr())
-                    .collect()
+            let validation_layer_available = cfg!(debug_assertions)
+                && capabilities::has_layer(
+                    &entry.enumerate_instance_layer_properties()?,
+                    c"VK_LAYER_KHRONOS_validation",
+                );
+            if cfg!(debug_assertions) && !validation_layer_available {
+                eprintln!("Vulkan validation layer is not available");
+            }
+            let layers_names_raw = if validation_layer_available {
+                vec![c"VK_LAYER_KHRONOS_validation".as_ptr()]
             } else {
                 vec![]
             };
 
             let mut extension_names =
-                ash_window::enumerate_required_extensions(window.display_handle()?.as_raw())
-                    .unwrap()
+                ash_window::enumerate_required_extensions(window.display_handle()?.as_raw())?
                     .to_vec();
-            extension_names.push(debug_utils::NAME.as_ptr());
-            extension_names.push(get_physical_device_properties2::NAME.as_ptr());
-            #[cfg(target_os = "macos")]
-            extension_names.push(vk::KHR_PORTABILITY_ENUMERATION_NAME.as_ptr());
+            let available_extensions = entry.enumerate_instance_extension_properties(None)?;
+            if capabilities::has_extension(&available_extensions, debug_utils::NAME) {
+                extension_names.push(debug_utils::NAME.as_ptr());
+            }
 
-            let flags = if cfg!(target_os = "macos") {
+            let use_portability_enumeration = cfg!(target_os = "macos")
+                && capabilities::has_extension(
+                    &available_extensions,
+                    portability_enumeration::NAME,
+                );
+            if use_portability_enumeration {
+                extension_names.push(portability_enumeration::NAME.as_ptr());
+            }
+
+            let flags = if use_portability_enumeration {
                 vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR
             } else {
                 vk::InstanceCreateFlags::default()
@@ -157,8 +169,6 @@ impl Base {
                 .enabled_layer_names(&layers_names_raw)
                 .enabled_extension_names(&extension_names)
                 .flags(flags);
-
-            let entry = Entry::linked();
 
             let instance = entry.create_instance(&create_info, None)?;
 
@@ -214,18 +224,13 @@ impl Base {
         drop(self.depth_buffering_data.take());
     }
 
-    // Recreate the depth buffering data if enable is true even if it was already created.
-    // Used when the swapchain is resized and the depth buffering data has to be recreated.
+    // Recreate the depth buffering data for initial creation and after swapchain resize.
     pub fn enable_depth_buffering(
         &mut self,
-        enable: bool,
         command_pool: vk::CommandPool,
     ) -> Result<(), Box<dyn Error>> {
         self.cleanup_depth_buffering();
-
-        if enable {
-            self.depth_buffering_data = Some(self.create_depth_image(command_pool)?);
-        }
+        self.depth_buffering_data = Some(self.create_depth_image(command_pool)?);
         Ok(())
     }
 
@@ -261,7 +266,7 @@ impl Base {
 
             self.device_data.surface_extent = surface_extent;
 
-            self.enable_depth_buffering(self.depth_buffering_data.is_some(), command_pool)?;
+            self.enable_depth_buffering(command_pool)?;
 
             self.swapchain_data = SwapchainData::new(
                 &self.instance,
@@ -308,7 +313,6 @@ impl Base {
             let DeviceData {
                 ref device,
                 surface_extent,
-                ref dynamic_rendering_khr,
                 ..
             } = self.device_data;
 
@@ -385,7 +389,7 @@ impl Base {
                 )?,
             );
 
-            dynamic_rendering_khr.cmd_begin_rendering(command_buffer, &rendering_info);
+            device.cmd_begin_rendering(command_buffer, &rendering_info);
             device.cmd_bind_descriptor_sets(
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
@@ -396,7 +400,7 @@ impl Base {
             );
 
             device.cmd_draw_indexed(command_buffer, index_count, 1, 0, 0, 0);
-            dynamic_rendering_khr.cmd_end_rendering(command_buffer);
+            device.cmd_end_rendering(command_buffer);
 
             self.transition_image_layout(
                 command_buffer,
@@ -493,7 +497,7 @@ impl Base {
                 .layout(pipeline_desc.pipeline_layout)
                 .subpass(0)
                 .depth_stencil_state(&depth_stencil_info)
-                .push_next(&mut pipeline_rendering_info);
+                .push(&mut pipeline_rendering_info);
 
             let pipeline = device
                 .create_graphics_pipelines(
@@ -581,10 +585,12 @@ impl Base {
             let device = &self.device_data.device;
             device.end_command_buffer(command_buffer)?;
 
-            let submit_info =
-                vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&command_buffer));
+            let command_buffer_info =
+                vk::CommandBufferSubmitInfo::default().command_buffer(command_buffer);
+            let submit_info = vk::SubmitInfo2::default()
+                .command_buffer_infos(std::slice::from_ref(&command_buffer_info));
 
-            device.queue_submit(self.present_queue, &[submit_info], vk::Fence::null())?;
+            device.queue_submit2(self.present_queue, &[submit_info], vk::Fence::null())?;
             device.queue_wait_idle(self.present_queue)?;
             device.free_command_buffers(command_pool, std::slice::from_ref(&command_buffer));
 
@@ -642,24 +648,24 @@ impl Base {
             .base_array_layer(0)
             .layer_count(1);
 
-        let image_memory_barrier = vk::ImageMemoryBarrier::default()
-            .old_layout(old_layout)
-            .new_layout(new_layout)
+        let image_memory_barrier = vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(src_stage_mask)
+            .dst_stage_mask(dst_stage_mask)
             .src_access_mask(src_access_mask)
             .dst_access_mask(dst_access_mask)
+            .old_layout(old_layout)
+            .new_layout(new_layout)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .image(image)
             .subresource_range(subresource_range);
+        let dependency_info = vk::DependencyInfo::default()
+            .image_memory_barriers(std::slice::from_ref(&image_memory_barrier));
 
         unsafe {
-            self.device_data.device.cmd_pipeline_barrier(
-                command_buffer,
-                src_stage_mask,
-                dst_stage_mask,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                std::slice::from_ref(&image_memory_barrier),
-            )
+            self.device_data
+                .device
+                .cmd_pipeline_barrier2(command_buffer, &dependency_info)
         }
     }
 

@@ -1,6 +1,6 @@
 use std::{error::Error, sync::Arc};
 
-use ash::{prelude::VkResult, vk, Device};
+use ash::{vk, Device, VkResult};
 use vk_mem::Alloc;
 
 pub struct ImageDescriptor {

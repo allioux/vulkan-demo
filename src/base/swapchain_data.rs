@@ -47,7 +47,7 @@ impl SwapchainData {
                 .find(|&mode| mode == vk::PresentModeKHR::MAILBOX)
                 .unwrap_or(vk::PresentModeKHR::FIFO);
 
-            let swapchain_extension = swapchain::Device::new(instance, device);
+            let swapchain_extension = swapchain::Device::load(instance, device);
 
             let swapchain_create_info = vk::SwapchainCreateInfoKHR::default()
                 .surface(surface)

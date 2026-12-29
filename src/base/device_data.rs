@@ -1,9 +1,14 @@
 use std::error::Error;
+use std::ffi::CStr;
 use std::sync::Arc;
 
 use ash::khr::{self};
-use ash::prelude::VkResult;
-use ash::{vk, Device, Instance};
+use ash::vk::TaggedStructure;
+use ash::{vk, Device, Instance, VkResult};
+
+use super::capabilities;
+
+const PORTABILITY_SUBSET_NAME: &CStr = c"VK_KHR_portability_subset";
 
 pub struct DeviceData {
     pub allocator: Option<Arc<vk_mem::Allocator>>,
@@ -12,7 +17,70 @@ pub struct DeviceData {
     pub queue_family_index: u32,
     pub surface_extent: vk::Extent2D,
     pub surface_format_khr: vk::SurfaceFormatKHR,
-    pub dynamic_rendering_khr: khr::dynamic_rendering::Device,
+}
+
+fn supports_required_features(instance: &Instance, physical_device: vk::PhysicalDevice) -> bool {
+    unsafe {
+        let features = instance.get_physical_device_features(physical_device);
+        let mut dynamic_rendering = vk::PhysicalDeviceDynamicRenderingFeatures::default();
+        let mut synchronization2 = vk::PhysicalDeviceSynchronization2Features::default();
+        let mut features2 = vk::PhysicalDeviceFeatures2::default()
+            .push(&mut dynamic_rendering)
+            .push(&mut synchronization2);
+        instance.get_physical_device_features2(physical_device, &mut features2);
+
+        features.sampler_anisotropy == vk::TRUE
+            && dynamic_rendering.dynamic_rendering == vk::TRUE
+            && synchronization2.synchronization2 == vk::TRUE
+    }
+}
+
+fn select_physical_device(
+    instance: &Instance,
+    surface: vk::SurfaceKHR,
+    surface_extension: &khr::surface::Instance,
+) -> Result<(vk::PhysicalDevice, u32, bool), Box<dyn Error>> {
+    let physical_devices = unsafe { instance.enumerate_physical_devices()? };
+
+    for &physical_device in &physical_devices {
+        let properties = unsafe { instance.get_physical_device_properties(physical_device) };
+        if !capabilities::api_version_at_least(properties.api_version, vk::API_VERSION_1_4) {
+            continue;
+        }
+
+        let extensions =
+            unsafe { instance.enumerate_device_extension_properties(physical_device)? };
+        if !capabilities::has_extension(&extensions, khr::swapchain::NAME) {
+            continue;
+        }
+        let use_portability_subset =
+            capabilities::has_extension(&extensions, PORTABILITY_SUBSET_NAME);
+
+        if !supports_required_features(instance, physical_device) {
+            continue;
+        }
+
+        let queue_families =
+            unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
+        for (index, queue_family) in queue_families.iter().enumerate() {
+            if !queue_family.queue_flags.contains(vk::QueueFlags::GRAPHICS) {
+                continue;
+            }
+
+            let surface_support = unsafe {
+                surface_extension.get_physical_device_surface_support(
+                    physical_device,
+                    index as u32,
+                    surface,
+                )?
+            };
+            if surface_support {
+                return Ok((physical_device, index as u32, use_portability_subset));
+            }
+        }
+    }
+
+    Err("Could not find a Vulkan 1.4 device with the required extensions, features, and queue support.".into())
 }
 
 impl DeviceData {
@@ -23,76 +91,37 @@ impl DeviceData {
         extent: vk::Extent2D,
     ) -> Result<DeviceData, Box<dyn Error>> {
         unsafe {
-            let physical_devices = instance.enumerate_physical_devices()?;
+            let (physical_device, queue_family_index, use_portability_subset) =
+                select_physical_device(instance, surface, surface_extension)?;
 
-            let (physical_device, queue_family_index) = physical_devices
-                .iter()
-                .find_map(|&device| {
-                    instance
-                        .get_physical_device_queue_family_properties(device)
-                        .iter()
-                        .enumerate()
-                        .find_map(|(index, info)| {
-                            let device_features = instance.get_physical_device_features(device);
-                            let supports_graphic_and_surface =
-                                info.queue_flags.contains(vk::QueueFlags::GRAPHICS)
-                                    && surface_extension
-                                        .get_physical_device_surface_support(
-                                            device,
-                                            index as u32,
-                                            surface,
-                                        )
-                                        .unwrap()
-                                    && device_features.sampler_anisotropy == 1;
-                            if supports_graphic_and_surface {
-                                Some((device, index))
-                            } else {
-                                None
-                            }
-                        })
-                })
-                .ok_or("Could not find a suitable device.")?;
-
-            let enabled_extension_names = [
-                khr::swapchain::NAME.as_ptr(),
-                khr::multiview::NAME.as_ptr(),
-                khr::maintenance2::NAME.as_ptr(),
-                khr::create_renderpass2::NAME.as_ptr(),
-                khr::depth_stencil_resolve::NAME.as_ptr(),
-                khr::dynamic_rendering::NAME.as_ptr(),
-                khr::synchronization2::NAME.as_ptr(),
-                #[cfg(target_os = "macos")]
-                ash::khr::portability_subset::NAME.as_ptr(),
-            ];
+            let mut enabled_extension_names = vec![khr::swapchain::NAME.as_ptr()];
+            if use_portability_subset {
+                enabled_extension_names.push(PORTABILITY_SUBSET_NAME.as_ptr());
+            }
 
             let mut dynamic_rendering_feature =
                 vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
-
             let mut synchronization2_feature =
                 vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
-
             let enabled_features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(true);
 
             let queue_create_info = vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(queue_family_index as u32)
+                .queue_family_index(queue_family_index)
                 .queue_priorities(&[1.0]);
 
             let device_create_info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(std::slice::from_ref(&queue_create_info))
                 .enabled_extension_names(&enabled_extension_names)
                 .enabled_features(&enabled_features)
-                .push_next(&mut dynamic_rendering_feature)
-                .push_next(&mut synchronization2_feature);
+                .push(&mut dynamic_rendering_feature)
+                .push(&mut synchronization2_feature);
 
             let device = instance.create_device(physical_device, &device_create_info, None)?;
 
-            let allocator = vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
-                instance,
-                &device,
-                physical_device,
-            ))?;
-
-            let dynamic_rendering_khr = khr::dynamic_rendering::Device::new(instance, &device);
+            let mut allocator_create_info =
+                vk_mem::AllocatorCreateInfo::new(instance, &device, physical_device);
+            allocator_create_info.vulkan_api_version = vk::API_VERSION_1_4;
+            let allocator = vk_mem::Allocator::new(allocator_create_info)?;
 
             let surface_formats =
                 surface_extension.get_physical_device_surface_formats(physical_device, surface)?;
@@ -121,10 +150,9 @@ impl DeviceData {
                 device,
                 physical_device,
                 allocator: Some(Arc::new(allocator)),
-                queue_family_index: queue_family_index as u32,
+                queue_family_index,
                 surface_extent,
                 surface_format_khr,
-                dynamic_rendering_khr,
             })
         }
     }

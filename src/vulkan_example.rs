@@ -3,9 +3,9 @@ use std::mem::offset_of;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ash::prelude::VkResult;
 use ash::util::{read_spv, Align};
 use ash::vk::{self};
+use ash::VkResult;
 use image::{EncodableLayout, GenericImageView, ImageReader};
 use nalgebra_glm::{vec2, vec3, Mat4, Vec2, Vec3};
 use winit::dpi::PhysicalSize;
@@ -232,7 +232,7 @@ impl VulkanExample {
                 .device
                 .allocate_command_buffers(&allocate_info)?;
 
-            base.enable_depth_buffering(true, command_pool)?;
+            base.enable_depth_buffering(command_pool)?;
 
             // TEXTURE IMAGE
 
@@ -644,18 +644,25 @@ impl VulkanExample {
 
                     self.uniform_buffers_mapped[frame_index].copy_from_slice(&[ubo]);
 
-                    let signal_semaphores = [self.render_finished_semaphores[image_index as usize]];
+                    let render_finished_semaphore =
+                        self.render_finished_semaphores[image_index as usize];
+                    let signal_semaphores = [render_finished_semaphore];
+                    let wait_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
+                        .semaphore(self.image_available_semaphores[frame_index])
+                        .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
+                    let command_buffer_infos = [vk::CommandBufferSubmitInfo::default()
+                        .command_buffer(self.command_buffers[frame_index])];
+                    let signal_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
+                        .semaphore(render_finished_semaphore)
+                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
 
-                    let submit_info = vk::SubmitInfo::default()
-                        .wait_semaphores(std::slice::from_ref(
-                            &self.image_available_semaphores[frame_index],
-                        ))
-                        .wait_dst_stage_mask(&[vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT])
-                        .command_buffers(std::slice::from_ref(&self.command_buffers[frame_index]))
-                        .signal_semaphores(&signal_semaphores);
+                    let submit_info = vk::SubmitInfo2::default()
+                        .wait_semaphore_infos(&wait_semaphore_infos)
+                        .command_buffer_infos(&command_buffer_infos)
+                        .signal_semaphore_infos(&signal_semaphore_infos);
 
                     device
-                        .queue_submit(
+                        .queue_submit2(
                             self.base.present_queue,
                             &[submit_info],
                             self.in_flight_fences[frame_index],
