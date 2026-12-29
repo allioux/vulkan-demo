@@ -11,7 +11,7 @@ ash = { version = "0.38", features = ["linked"] }
 ash-window = "0.13"
 eyre = "0.6"
 image = "0.25.8"
-nalgebra-glm = "0.20.0"
+nalgebra-glm = "0.21.0"
 shaderc = "0.10.1"
 spirv-reflect = "0.2.3"
 thiserror = "2.0"
