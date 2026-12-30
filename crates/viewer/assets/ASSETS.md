@@ -1,30 +1,33 @@
-# Test asset provenance
+# Asset provenance
 
-`test_map.gltf`, `test_map.bin`, and `test_texture.png` are original
-procedural assets created for this project. They contain no third-party
-model, image, or other content and have no external license obligations.
+## Reactor map
 
-The map is an asymmetric open room with a textured floor, two colored walls,
-and a transformed cube with two materials. The 2x2 RGBA texture has distinct
-colors and non-opaque source alpha values to verify UV orientation and opaque
-import behavior.
+`reactor.glb`, `reactor_unlit.glb`, and `reactor_tiled.glb` are original maps
+created for this project by `tools/reactor-map`. Geometry, panel relief, signs,
+screens, sky, and planets are procedural. They contain nothing from Doom 3 or
+Warsow.
 
-## Space station map
+Surface detail derives from these **CC0 1.0** Poly Haven textures
+(<https://polyhaven.com/license>), recoloured and combined with the panels:
 
-`station.glb` and `Textures/colormap.png` use the **Space Station Kit** by
-**Kenney** (`www.kenney.nl`).
+- <https://polyhaven.com/a/blue_metal_plate>
+- <https://polyhaven.com/a/container_side>
+- <https://polyhaven.com/a/green_metal_rust>
+- <https://polyhaven.com/a/metal_plate>
+- <https://polyhaven.com/a/metal_plate_02>
+- <https://polyhaven.com/a/rusty_painted_metal>
 
-- Official source: <https://kenney.nl/assets/space-station-kit>
-- Download mirror: <https://github.com/shorepine/kenney>, directory
-  `3d/space-station`.
-- License: **CC0 1.0 Universal**; see `LICENSE-kenney.txt` and
-  <https://creativecommons.org/publicdomain/zero/1.0/>.
+`reactor.glb` stores path-traced lighting in its base-color textures, for the
+unlit renderer. `reactor_unlit.glb` has the same geometry and UVs without
+lighting: albedo, tangent-space normal, and emissive textures, plus `NORMAL`
+and `TANGENT` attributes. It lists the lamps used by the bake as
+`KHR_lights_punctual`. Their intensities are Blender watts, not candela, and
+area lamps are approximated by wide spots, so expect to rescale them. Its
+albedo retains painted grime in corners. Sky and planets are self-lit in every
+version.
 
-The map combines the kit's floor, wall, door, window, console, display,
-furniture, container, pipe, stair, and barrier models into one control room.
-Repeated placements share mesh data. Modifications are limited to scene
-assembly, node placement/rotation/scale, removal of no-op
-`KHR_texture_transform` entries, and changing the sampler's `minFilter` from
-`9984` (nearest mipmap nearest) to `9728` (nearest) until mipmap generation is
-implemented. The shared colormap image is copied unmodified. The original
-asymmetric test map remains unchanged for importer tests.
+`reactor_tiled.glb` has the same geometry and lamps as the unlit map, grouped
+by material. Its albedo and normal textures repeat every one to six metres,
+giving about 340 to 850 texels per metre instead of 45. It has no grime or edge
+wear tied to a specific place. Expect shimmering until the renderer supports
+mipmaps.

@@ -5,8 +5,136 @@ use serde_json::{Value, json};
 
 use super::*;
 
+/// An asymmetric open room that exposes axis, scale, winding, and UV mistakes:
+/// a textured floor, two coloured walls, and a transformed two-material cube.
 fn map() -> MapData {
-    load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/test_map.gltf")).unwrap()
+    const VERTEX: usize = 34962;
+    const INDEX: usize = 34963;
+    let floor: [f32; 12] = [-4., 0., -3., -4., 0., 3., 4., 0., 3., 4., 0., -3.];
+    let floor_uvs: [f32; 8] = [0., 0., 0., 3., 4., 3., 4., 0.];
+    let back: [f32; 12] = [-4., 0., -3., 4., 0., -3., 4., 3., -3., -4., 3., -3.];
+    let left: [f32; 12] = [-4., 0., -3., -4., 3., -3., -4., 3., 3., -4., 0., 3.];
+    // Corners of each cube face, counter-clockwise seen from outside.
+    let sides: [[[f32; 3]; 4]; 5] = [
+        [[1., -1., -1.], [1., 1., -1.], [1., 1., 1.], [1., -1., 1.]],
+        [
+            [-1., -1., 1.],
+            [-1., 1., 1.],
+            [-1., 1., -1.],
+            [-1., -1., -1.],
+        ],
+        [
+            [-1., -1., -1.],
+            [1., -1., -1.],
+            [1., -1., 1.],
+            [-1., -1., 1.],
+        ],
+        [[-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]],
+        [
+            [1., -1., -1.],
+            [-1., -1., -1.],
+            [-1., 1., -1.],
+            [1., 1., -1.],
+        ],
+    ];
+    let top = [[[-1., 1., -1.], [-1., 1., 1.], [1., 1., 1.], [1., 1., -1.]]];
+    let triangles = |faces: &[[[f32; 3]; 4]]| -> Vec<f32> {
+        faces
+            .iter()
+            .flat_map(|face| [0, 1, 2, 0, 2, 3].map(|corner| face[corner]))
+            .flatten()
+            .collect()
+    };
+    let sides = triangles(&sides);
+    let top = triangles(&top);
+
+    let mut binary = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut push = |bytes: Vec<u8>, target: usize, component: usize, count: usize, kind: &str| {
+        views.push(json!({
+            "buffer": 0,
+            "byteOffset": binary.len(),
+            "byteLength": bytes.len(),
+            "target": target
+        }));
+        accessors.push(json!({
+            "bufferView": accessors.len(),
+            "componentType": component,
+            "count": count,
+            "type": kind
+        }));
+        binary.extend(bytes);
+    };
+    let bytes = |values: &[f32]| {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    };
+    for positions in [&floor[..], &back, &left, &sides, &top] {
+        push(bytes(positions), VERTEX, 5126, positions.len() / 3, "VEC3");
+    }
+    push(bytes(&floor_uvs), VERTEX, 5126, 4, "VEC2");
+    let quad = [0_u16, 1, 2, 0, 2, 3];
+    let quad = quad.iter().flat_map(|index| index.to_le_bytes()).collect();
+    push(quad, INDEX, 5123, 6, "SCALAR");
+
+    let colored = |color: [f32; 4]| json!({"pbrMetallicRoughness": {"baseColorFactor": color}});
+    let document = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2, 3]}],
+        "nodes": [
+            {"mesh": 0},
+            {"mesh": 1},
+            {"mesh": 2},
+            {
+                "translation": [1.5, 0.0, 0.5],
+                "rotation": [0.0, 0.382_683_43, 0.0, 0.923_879_5],
+                "scale": [0.5, 0.75, 0.5],
+                "children": [4]
+            },
+            {"translation": [0.0, 1.0, 0.0], "mesh": 3}
+        ],
+        "meshes": [
+            {"primitives": [{
+                "attributes": {"POSITION": 0, "TEXCOORD_0": 5}, "indices": 6, "material": 0
+            }]},
+            {"primitives": [{"attributes": {"POSITION": 1}, "indices": 6, "material": 1}]},
+            {"primitives": [{"attributes": {"POSITION": 2}, "indices": 6, "material": 2}]},
+            {"primitives": [
+                {"attributes": {"POSITION": 3}, "material": 3},
+                {"attributes": {"POSITION": 4}, "material": 4}
+            ]}
+        ],
+        "materials": [
+            {"pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 0.25],
+                "baseColorTexture": {"index": 0}
+            }},
+            colored([0.25, 0.45, 0.8, 0.5]),
+            colored([0.8, 0.35, 0.2, 1.0]),
+            colored([0.95, 0.75, 0.2, 1.0]),
+            colored([0.2, 0.9, 0.55, 1.0])
+        ],
+        "samplers": [{"magFilter": 9728, "minFilter": 9728, "wrapS": 10497, "wrapT": 10497}],
+        "images": [{"uri": "unused.png"}],
+        "textures": [{"sampler": 0, "source": 0}],
+        "bufferViews": views,
+        "accessors": accessors,
+        "buffers": [{"byteLength": binary.len()}]
+    });
+    // Distinct colours and non-opaque alpha check orientation and opacity.
+    let image = ImageData {
+        pixels: vec![
+            255, 0, 0, 128, 0, 255, 0, 64, 0, 0, 255, 192, 255, 255, 255, 0,
+        ],
+        format: ImageFormat::R8G8B8A8,
+        width: 2,
+        height: 2,
+    };
+    import_json(document, binary, vec![image]).unwrap()
 }
 
 fn matrix(transform: Transform) -> Mat4 {
@@ -74,16 +202,43 @@ fn loads_asymmetric_map_and_default_resources() {
     );
 }
 
+/// Imports a bundled map with stand-in images: decoding the large JPEG files
+/// takes too long without optimizations.
+fn load_without_images(name: &str) -> MapData {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join(name);
+    let gltf::Gltf { document, blob } = gltf::Gltf::open(path).unwrap();
+    let buffers = gltf::import_buffers(&document, None, blob).unwrap();
+    let images: Vec<_> = document
+        .images()
+        .map(|_| ImageData {
+            pixels: vec![0; 3],
+            format: ImageFormat::R8G8B8,
+            width: 1,
+            height: 1,
+        })
+        .collect();
+    import_document(&document, &buffers, &images).unwrap()
+}
+
 #[test]
-fn loads_default_station_glb() {
-    let map = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/station.glb")).unwrap();
-    assert_eq!(map.textures.len(), 2);
-    assert_eq!(map.materials.len(), 2);
-    assert_eq!(map.meshes.len(), 44);
-    assert_eq!(map.instances.len(), 119);
-    assert_eq!(map.materials[1].base_color_texture, 1);
-    assert_eq!(map.materials[1].sampler.min_filter, Filter::Nearest);
-    assert_eq!(map.materials[1].sampler.mag_filter, Filter::Nearest);
+fn loads_reactor_maps_with_matching_geometry() {
+    let [lit, unlit, tiled] =
+        ["reactor.glb", "reactor_unlit.glb", "reactor_tiled.glb"].map(load_without_images);
+    assert_eq!(lit.meshes.len(), unlit.meshes.len());
+    for (lit, unlit) in lit.meshes.iter().zip(&unlit.meshes) {
+        assert_eq!(lit.indices, unlit.indices);
+        assert_eq!(lit.vertices.len(), unlit.vertices.len());
+    }
+    let index_count = |map: &MapData| -> usize {
+        let meshes = &map.meshes;
+        meshes.iter().map(|mesh| mesh.indices.len()).sum()
+    };
+    assert_eq!(index_count(&lit), index_count(&tiled));
+    assert!(tiled.materials.iter().any(|material| {
+        material.base_color_texture != 0 && material.sampler.address_mode == AddressMode::Repeat
+    }));
 }
 
 #[test]

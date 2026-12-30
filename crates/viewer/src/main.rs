@@ -1,4 +1,5 @@
 mod camera_controller;
+mod cli;
 mod gltf;
 mod retry;
 mod viewer;
@@ -43,18 +44,6 @@ fn control_key(event: &KeyEvent) -> Option<ControlKey> {
         KeyCode::ShiftLeft | KeyCode::ShiftRight => Some(ControlKey::Speed),
         _ => None,
     }
-}
-
-fn map_path() -> Result<PathBuf> {
-    let mut arguments = std::env::args().skip(1);
-    let path = arguments
-        .next()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/station.glb"));
-    if arguments.next().is_some() {
-        eyre::bail!("Usage: viewer [MAP]");
-    }
-    Ok(path)
 }
 
 struct Application {
@@ -427,7 +416,14 @@ impl ApplicationHandler for Application {
 }
 
 fn main() -> Result<()> {
-    let map_path = map_path()?;
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let map_path = match cli::parse(std::env::args_os().skip(1), &assets)? {
+        cli::Command::Help => {
+            println!("{}", cli::USAGE);
+            return Ok(());
+        }
+        cli::Command::View(path) => path,
+    };
     println!("Loading map: {}", map_path.display());
     let mut app = Application::new(map_path);
     let event_loop = EventLoop::new().wrap_err("Failed to create event loop")?;

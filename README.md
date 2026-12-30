@@ -3,26 +3,34 @@
 A Vulkan 1.4 rendering engine in Rust, with a small demo and a free-camera map
 viewer.
 
-![Viking-room demo.](/images/viking_room.gif)
+![Flying through the reactor map.](/images/reactor.webp)
 
 ## Requirements
 
 - A Rust toolchain, crates.io access, and GitHub SSH access for pinned Git
   dependencies.
 - A Vulkan 1.4 loader and physical-device driver.
+- [Git LFS](https://git-lfs.com) for the maps; run `git lfs pull` if you cloned
+  without it.
 - Optionally, the Vulkan validation layer for debug runs.
 
 ## Run the viewer
 
 ```sh
 cargo run -p viewer
-cargo run -p viewer -- /path/to/map.glb
+cargo run -p viewer -- --map reactor_tiled
+cargo run -p viewer -- --map /path/to/map.glb
 ```
 
-The default is a space-station control room built from Kenney's CC0 Space
-Station Kit; see `crates/viewer/assets/ASSETS.md`. WASD moves, Q/E moves
-down/up, and Shift increases speed. Click to capture the mouse; Escape releases
-it, and a second Escape exits.
+`--map` takes a path or the name of a map in `crates/viewer/assets`. The
+default, `reactor`, is a large industrial space station with baked lighting.
+`reactor_unlit` is the same map without lighting, and `reactor_tiled` replaces
+its unique textures with sharper repeating ones. See
+[`tools/reactor-map`](tools/reactor-map/README.md) to rebuild them and
+`crates/viewer/assets/ASSETS.md` for provenance.
+
+WASD moves, Q/E moves down/up, and Shift increases speed. Click to capture the
+mouse; Escape releases it, and a second Escape exits.
 
 The importer accepts a restricted, opaque, unlit glTF subset. Unsupported or
 invalid input produces an actionable error.
