@@ -1,0 +1,516 @@
+use std::path::Path;
+
+use engine::{
+    AddressMode, Filter, MeshData, SamplerDesc, TextureData, TextureFormat, Transform, Vertex,
+};
+use gltf::{
+    Document, buffer,
+    image::{Data as ImageData, Format as ImageFormat},
+    mesh::{Mode, Primitive, Semantic},
+    scene::Node,
+    texture::{MagFilter, MinFilter, Sampler, WrappingMode},
+};
+use image::{DynamicImage, ImageBuffer};
+use nalgebra_glm::Mat4;
+
+#[derive(Debug)]
+pub(crate) struct MapData {
+    pub(crate) meshes: Vec<MeshData>,
+    pub(crate) textures: Vec<TextureData>,
+    pub(crate) materials: Vec<MapMaterial>,
+    pub(crate) instances: Vec<MapInstance>,
+}
+
+#[derive(Debug)]
+pub(crate) struct MapMaterial {
+    pub(crate) base_color_factor: [f32; 4],
+    pub(crate) base_color_texture: usize,
+    pub(crate) sampler: SamplerDesc,
+}
+
+#[derive(Debug)]
+pub(crate) struct MapInstance {
+    pub(crate) mesh: usize,
+    pub(crate) material: usize,
+    pub(crate) transform: Transform,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ImportError {
+    #[error("Failed to import glTF data: {0}")]
+    Gltf(#[from] gltf::Error),
+    #[error("The glTF asset has no scene to import")]
+    NoScene,
+    #[error("Unsupported required glTF extension: {0}")]
+    RequiredExtension(String),
+    #[error("Primitive {primitive} in mesh {mesh} uses unsupported mode {mode:?}")]
+    PrimitiveMode {
+        mesh: usize,
+        primitive: usize,
+        mode: Mode,
+    },
+    #[error("Primitive {primitive} in mesh {mesh} uses unsupported COLOR_0 data")]
+    VertexColors { mesh: usize, primitive: usize },
+    #[error("Primitive {primitive} in mesh {mesh} uses unsupported morph targets")]
+    MorphTargets { mesh: usize, primitive: usize },
+    #[error("Primitive {primitive} in mesh {mesh} has no POSITION accessor")]
+    MissingPositions { mesh: usize, primitive: usize },
+    #[error("Primitive {primitive} in mesh {mesh} has no positions")]
+    EmptyPositions { mesh: usize, primitive: usize },
+    #[error("Primitive {primitive} in mesh {mesh} has too many vertices")]
+    TooManyVertices { mesh: usize, primitive: usize },
+    #[error("Primitive {primitive} in mesh {mesh} has non-finite positions")]
+    NonFinitePositions { mesh: usize, primitive: usize },
+    #[error("Textured primitive {primitive} in mesh {mesh} has no TEXCOORD_0 accessor")]
+    MissingTexCoords { mesh: usize, primitive: usize },
+    #[error(
+        "Primitive {primitive} in mesh {mesh} has {actual} texture coordinates for {expected} positions"
+    )]
+    TexCoordCount {
+        mesh: usize,
+        primitive: usize,
+        actual: usize,
+        expected: usize,
+    },
+    #[error("Primitive {primitive} in mesh {mesh} has non-finite texture coordinates")]
+    NonFiniteTexCoords { mesh: usize, primitive: usize },
+    #[error("Primitive {primitive} in mesh {mesh} has an unreadable index accessor")]
+    UnreadableIndices { mesh: usize, primitive: usize },
+    #[error("Primitive {primitive} in mesh {mesh} has invalid triangle index count {count}")]
+    InvalidIndexCount {
+        mesh: usize,
+        primitive: usize,
+        count: usize,
+    },
+    #[error(
+        "Primitive {primitive} in mesh {mesh} has index {index} outside {vertex_count} vertices"
+    )]
+    IndexOutOfBounds {
+        mesh: usize,
+        primitive: usize,
+        index: u32,
+        vertex_count: u32,
+    },
+    #[error("Material {material} uses unsupported alpha mode {mode:?}")]
+    AlphaMode {
+        material: usize,
+        mode: gltf::material::AlphaMode,
+    },
+    #[error("Material {material} has an invalid base-color factor")]
+    BaseColorFactor { material: usize },
+    #[error("Material {material} uses TEXCOORD_{set}; only set zero is supported")]
+    TexCoordSet { material: usize, set: u32 },
+    #[error("Texture {texture} has an unsupported sampler mode: {reason}")]
+    SamplerMode { texture: usize, reason: String },
+    #[error("Texture {texture} uses unsupported image format {format:?}")]
+    ImageFormat { texture: usize, format: ImageFormat },
+    #[error("Texture {texture} has invalid image data")]
+    ImageData { texture: usize },
+    #[error("Node {node} uses unsupported skinning")]
+    SkinnedNode { node: usize },
+    #[error("Node {node} has a non-finite transform")]
+    NodeTransform { node: usize },
+}
+
+pub(crate) type Result<T> = std::result::Result<T, ImportError>;
+
+#[derive(Clone, Copy)]
+struct PrimitiveBinding {
+    mesh: usize,
+    material: usize,
+}
+
+pub(crate) fn load(path: &Path) -> Result<MapData> {
+    let (document, buffers, images) = gltf::import(path)?;
+    import_document(&document, &buffers, &images)
+}
+
+fn default_sampler() -> SamplerDesc {
+    SamplerDesc {
+        anisotropy: false,
+        ..SamplerDesc::default()
+    }
+}
+
+fn default_material() -> MapMaterial {
+    MapMaterial {
+        base_color_factor: [1.0; 4],
+        base_color_texture: 0,
+        sampler: default_sampler(),
+    }
+}
+
+fn white_texture() -> TextureData {
+    TextureData {
+        width: 1,
+        height: 1,
+        format: TextureFormat::Rgba8Srgb,
+        pixels: vec![255; 4],
+    }
+}
+
+fn import_document(
+    document: &Document,
+    buffers: &[buffer::Data],
+    images: &[ImageData],
+) -> Result<MapData> {
+    if let Some(extension) = document.extensions_required().next() {
+        return Err(ImportError::RequiredExtension(extension.to_owned()));
+    }
+
+    let used_textures = base_color_texture_usage(document);
+    let (textures, samplers, texture_indices) = import_textures(document, images, &used_textures)?;
+    let materials = import_materials(document, &samplers, &texture_indices)?;
+    let (meshes, bindings) = import_meshes(document, buffers, &materials)?;
+    let scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+        .ok_or(ImportError::NoScene)?;
+    let mut instances = Vec::new();
+    let conversion = yup_to_zup();
+    for node in scene.nodes() {
+        visit_node(node, &conversion, &bindings, &mut instances)?;
+    }
+
+    Ok(MapData {
+        meshes,
+        textures,
+        materials,
+        instances,
+    })
+}
+
+fn base_color_texture_usage(document: &Document) -> Vec<bool> {
+    let mut used = vec![false; document.textures().len()];
+    for material in document.materials() {
+        if let Some(info) = material.pbr_metallic_roughness().base_color_texture() {
+            used[info.texture().index()] = true;
+        }
+    }
+    used
+}
+
+fn import_textures(
+    document: &Document,
+    images: &[ImageData],
+    used: &[bool],
+) -> Result<(Vec<TextureData>, Vec<SamplerDesc>, Vec<usize>)> {
+    let mut textures = vec![white_texture()];
+    let mut samplers = vec![default_sampler()];
+    let mut indices = vec![0; document.textures().len()];
+    for texture in document.textures() {
+        if !used[texture.index()] {
+            continue;
+        }
+        let index = texture.index();
+        let imported_index = textures.len();
+        let image = &images[texture.source().index()];
+        textures.push(convert_image(image, index)?);
+        samplers.push(import_sampler(&texture.sampler(), index)?);
+        indices[index] = imported_index;
+    }
+    Ok((textures, samplers, indices))
+}
+
+fn convert_image(image: &ImageData, texture: usize) -> Result<TextureData> {
+    let image = match image.format {
+        ImageFormat::R8 => ImageBuffer::from_raw(image.width, image.height, image.pixels.clone())
+            .map(DynamicImage::ImageLuma8),
+        ImageFormat::R8G8 => ImageBuffer::from_raw(image.width, image.height, image.pixels.clone())
+            .map(DynamicImage::ImageLumaA8),
+        ImageFormat::R8G8B8 => {
+            ImageBuffer::from_raw(image.width, image.height, image.pixels.clone())
+                .map(DynamicImage::ImageRgb8)
+        }
+        ImageFormat::R8G8B8A8 => {
+            ImageBuffer::from_raw(image.width, image.height, image.pixels.clone())
+                .map(DynamicImage::ImageRgba8)
+        }
+        format => return Err(ImportError::ImageFormat { texture, format }),
+    }
+    .ok_or(ImportError::ImageData { texture })?;
+
+    let mut pixels = image.to_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel[3] = 255;
+    }
+    Ok(TextureData {
+        width: image.width(),
+        height: image.height(),
+        format: TextureFormat::Rgba8Srgb,
+        pixels: pixels.into_raw(),
+    })
+}
+
+fn import_sampler(sampler: &Sampler<'_>, texture: usize) -> Result<SamplerDesc> {
+    let min_filter = match sampler.min_filter() {
+        None | Some(MinFilter::Linear) => Filter::Linear,
+        Some(MinFilter::Nearest) => Filter::Nearest,
+        Some(filter) => {
+            return Err(ImportError::SamplerMode {
+                texture,
+                reason: format!("min filter {filter:?} requires mipmaps"),
+            });
+        }
+    };
+    let mag_filter = match sampler.mag_filter() {
+        None | Some(MagFilter::Linear) => Filter::Linear,
+        Some(MagFilter::Nearest) => Filter::Nearest,
+    };
+    if sampler.wrap_s() != sampler.wrap_t() {
+        return Err(ImportError::SamplerMode {
+            texture,
+            reason: "wrap S and wrap T differ".to_owned(),
+        });
+    }
+    let address_mode = match sampler.wrap_s() {
+        WrappingMode::Repeat => AddressMode::Repeat,
+        WrappingMode::ClampToEdge => AddressMode::ClampToEdge,
+        WrappingMode::MirroredRepeat => {
+            return Err(ImportError::SamplerMode {
+                texture,
+                reason: "mirrored repeat is not supported".to_owned(),
+            });
+        }
+    };
+    Ok(SamplerDesc {
+        min_filter,
+        mag_filter,
+        address_mode,
+        anisotropy: false,
+    })
+}
+
+fn import_materials(
+    document: &Document,
+    samplers: &[SamplerDesc],
+    texture_indices: &[usize],
+) -> Result<Vec<MapMaterial>> {
+    let mut materials = vec![default_material()];
+    for (index, material) in document.materials().enumerate() {
+        if material.alpha_mode() != gltf::material::AlphaMode::Opaque {
+            return Err(ImportError::AlphaMode {
+                material: index,
+                mode: material.alpha_mode(),
+            });
+        }
+        let pbr = material.pbr_metallic_roughness();
+        let mut base_color_factor = pbr.base_color_factor();
+        if base_color_factor
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        {
+            return Err(ImportError::BaseColorFactor { material: index });
+        }
+        base_color_factor[3] = 1.0;
+
+        let (base_color_texture, sampler) = match pbr.base_color_texture() {
+            Some(info) => {
+                if info.tex_coord() != 0 {
+                    return Err(ImportError::TexCoordSet {
+                        material: index,
+                        set: info.tex_coord(),
+                    });
+                }
+                let texture = texture_indices[info.texture().index()];
+                (texture, samplers[texture])
+            }
+            None => (0, default_sampler()),
+        };
+        materials.push(MapMaterial {
+            base_color_factor,
+            base_color_texture,
+            sampler,
+        });
+    }
+    Ok(materials)
+}
+
+fn import_meshes(
+    document: &Document,
+    buffers: &[buffer::Data],
+    materials: &[MapMaterial],
+) -> Result<(Vec<MeshData>, Vec<Vec<PrimitiveBinding>>)> {
+    let mut meshes = Vec::new();
+    let mut all_bindings = Vec::new();
+    for mesh in document.meshes() {
+        let mut bindings = Vec::new();
+        for (primitive_index, primitive) in mesh.primitives().enumerate() {
+            let material = primitive.material().index().map_or(0, |index| index + 1);
+            let textured = materials[material].base_color_texture != 0;
+            let data =
+                import_primitive(&primitive, buffers, mesh.index(), primitive_index, textured)?;
+            let imported_mesh = meshes.len();
+            meshes.push(data);
+            bindings.push(PrimitiveBinding {
+                mesh: imported_mesh,
+                material,
+            });
+        }
+        all_bindings.push(bindings);
+    }
+    Ok((meshes, all_bindings))
+}
+
+fn import_primitive(
+    primitive: &Primitive<'_>,
+    buffers: &[buffer::Data],
+    mesh: usize,
+    primitive_index: usize,
+    textured: bool,
+) -> Result<MeshData> {
+    if primitive.mode() != Mode::Triangles {
+        return Err(ImportError::PrimitiveMode {
+            mesh,
+            primitive: primitive_index,
+            mode: primitive.mode(),
+        });
+    }
+    if primitive.get(&Semantic::Colors(0)).is_some() {
+        return Err(ImportError::VertexColors {
+            mesh,
+            primitive: primitive_index,
+        });
+    }
+    if primitive.morph_targets().next().is_some() {
+        return Err(ImportError::MorphTargets {
+            mesh,
+            primitive: primitive_index,
+        });
+    }
+    let reader =
+        primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| data.0.as_slice()));
+    let positions: Vec<[f32; 3]> = reader
+        .read_positions()
+        .ok_or(ImportError::MissingPositions {
+            mesh,
+            primitive: primitive_index,
+        })?
+        .collect();
+    if positions.is_empty() {
+        return Err(ImportError::EmptyPositions {
+            mesh,
+            primitive: primitive_index,
+        });
+    }
+    if positions.iter().flatten().any(|value| !value.is_finite()) {
+        return Err(ImportError::NonFinitePositions {
+            mesh,
+            primitive: primitive_index,
+        });
+    }
+    let vertex_count =
+        u32::try_from(positions.len()).map_err(|_| ImportError::TooManyVertices {
+            mesh,
+            primitive: primitive_index,
+        })?;
+
+    let tex_coords: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+        Some(reader) => reader.into_f32().collect(),
+        None if textured => {
+            return Err(ImportError::MissingTexCoords {
+                mesh,
+                primitive: primitive_index,
+            });
+        }
+        None => vec![[0.0; 2]; positions.len()],
+    };
+    if tex_coords.len() != positions.len() {
+        return Err(ImportError::TexCoordCount {
+            mesh,
+            primitive: primitive_index,
+            actual: tex_coords.len(),
+            expected: positions.len(),
+        });
+    }
+    if tex_coords.iter().flatten().any(|value| !value.is_finite()) {
+        return Err(ImportError::NonFiniteTexCoords {
+            mesh,
+            primitive: primitive_index,
+        });
+    }
+
+    let indices: Vec<u32> = match reader.read_indices() {
+        Some(reader) => reader.into_u32().collect(),
+        None if primitive.indices().is_some() => {
+            return Err(ImportError::UnreadableIndices {
+                mesh,
+                primitive: primitive_index,
+            });
+        }
+        None => (0..vertex_count).collect(),
+    };
+    if indices.is_empty() || !indices.len().is_multiple_of(3) {
+        return Err(ImportError::InvalidIndexCount {
+            mesh,
+            primitive: primitive_index,
+            count: indices.len(),
+        });
+    }
+    if let Some(&index) = indices.iter().find(|&&index| index >= vertex_count) {
+        return Err(ImportError::IndexOutOfBounds {
+            mesh,
+            primitive: primitive_index,
+            index,
+            vertex_count,
+        });
+    }
+
+    let vertices = positions
+        .into_iter()
+        .zip(tex_coords)
+        .map(|(position, tex_coord)| Vertex {
+            position,
+            color: [1.0; 3],
+            tex_coord,
+        })
+        .collect();
+    Ok(MeshData { vertices, indices })
+}
+
+fn yup_to_zup() -> Mat4 {
+    Mat4::new(
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    )
+}
+
+fn transform_from_matrix(matrix: &Mat4) -> Transform {
+    Transform {
+        model: std::array::from_fn(|column| std::array::from_fn(|row| matrix[(row, column)])),
+    }
+}
+
+fn visit_node(
+    node: Node<'_>,
+    parent: &Mat4,
+    bindings: &[Vec<PrimitiveBinding>],
+    instances: &mut Vec<MapInstance>,
+) -> Result<()> {
+    if node.skin().is_some() {
+        return Err(ImportError::SkinnedNode { node: node.index() });
+    }
+    let local = node.transform().matrix();
+    let local = Mat4::from_fn(|row, column| local[column][row]);
+    let world = parent * local;
+    if world.iter().any(|value| !value.is_finite()) {
+        return Err(ImportError::NodeTransform { node: node.index() });
+    }
+    let transform = transform_from_matrix(&world);
+
+    if let Some(mesh) = node.mesh() {
+        for binding in &bindings[mesh.index()] {
+            instances.push(MapInstance {
+                mesh: binding.mesh,
+                material: binding.material,
+                transform,
+            });
+        }
+    }
+    for child in node.children() {
+        visit_node(child, &world, bindings, instances)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

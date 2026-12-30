@@ -1,0 +1,103 @@
+use std::path::Path;
+
+use engine::{
+    Camera, MaterialDesc, MeshId, ObjectDesc, RenderError, Renderer, RendererConfig, Scene,
+    ShaderProgramId, ShaderSet, ShaderSource, TextureId,
+};
+
+use crate::{
+    camera_controller::CameraController,
+    gltf::{ImportError, MapData, load},
+};
+
+pub(crate) struct ViewerAssets {
+    pub(crate) config: RendererConfig,
+    pub(crate) shaders: ShaderSet,
+    pub(crate) map: MapData,
+}
+
+impl ViewerAssets {
+    pub(crate) fn load(path: &Path) -> Result<Self, ImportError> {
+        Ok(Self {
+            config: RendererConfig::new(),
+            shaders: viewer_shaders(),
+            map: load(path)?,
+        })
+    }
+}
+
+fn viewer_shaders() -> ShaderSet {
+    ShaderSet {
+        vertex: ShaderSource::new(
+            include_bytes!(concat!(env!("OUT_DIR"), "/shader_vert.spv")).to_vec(),
+            "main",
+        ),
+        fragment: ShaderSource::new(
+            include_bytes!(concat!(env!("OUT_DIR"), "/shader_frag.spv")).to_vec(),
+            "main",
+        ),
+    }
+}
+
+pub(crate) struct Viewer {
+    pub(crate) controller: CameraController,
+    scene: Scene,
+}
+
+impl Viewer {
+    pub(crate) fn new(
+        renderer: &mut Renderer,
+        program: ShaderProgramId,
+        map: MapData,
+    ) -> Result<Self, RenderError> {
+        let MapData {
+            meshes,
+            textures,
+            materials,
+            instances,
+        } = map;
+        let meshes: Vec<MeshId> = meshes
+            .into_iter()
+            .map(|mesh| renderer.create_mesh(mesh))
+            .collect::<Result<_, _>>()?;
+        let textures: Vec<TextureId> = renderer.create_textures(textures)?;
+        let materials = materials
+            .into_iter()
+            .map(|material| {
+                renderer.create_material(MaterialDesc {
+                    program,
+                    base_color: textures[material.base_color_texture],
+                    base_color_factor: material.base_color_factor,
+                    sampler: material.sampler,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut scene = Scene::new();
+        for instance in instances {
+            scene.add_node(ObjectDesc {
+                mesh: meshes[instance.mesh],
+                material: materials[instance.material],
+                transform: instance.transform,
+            });
+        }
+        renderer.sync_scene(&scene)?;
+
+        let camera = Camera {
+            eye: [6.0, -8.0, 6.0],
+            target: [0.0, 0.0, 1.0],
+            up: [0.0, 0.0, 1.0],
+            fov_y_radians: 45.0_f32.to_radians(),
+            near_plane: 0.1,
+            far_plane: 1000.0,
+        };
+        Ok(Self {
+            controller: CameraController::new(camera),
+            scene,
+        })
+    }
+
+    pub(crate) fn scene(&self) -> &Scene {
+        &self.scene
+    }
+}

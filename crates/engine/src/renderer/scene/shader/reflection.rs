@@ -226,10 +226,7 @@ impl Module {
 
     pub(crate) fn push_constant_blocks(&self, stage: ShaderStage) -> Result<Vec<Block>> {
         // Bound the count before block expansion for the same reason as descriptors.
-        let maximum = match stage {
-            ShaderStage::Vertex => 1,
-            ShaderStage::Fragment => 0,
-        };
+        let maximum = 1;
         let variable_count = self
             .module
             .types_global_values

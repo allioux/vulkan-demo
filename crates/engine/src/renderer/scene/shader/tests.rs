@@ -45,6 +45,10 @@ layout(location = 1) in vec2 fragTexCoord;
 
 layout(binding = 1) uniform sampler2D texSampler;
 
+layout(push_constant) uniform MaterialPushConstants {
+    layout(offset = 64) vec4 baseColor;
+} material;
+
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -659,25 +663,42 @@ fn rejects_integer_samplers() {
 }
 
 #[test]
-fn rejects_fragment_push_constants() {
-    let declaration = "layout(push_constant) uniform PushConstants {\n    vec4 tint;\n} push;\n\nlayout(location = 0) out vec4 outColor;";
-    let used = replaced(
-        FRAGMENT,
-        "layout(location = 0) out vec4 outColor;",
-        declaration,
+fn rejects_multiple_fragment_push_constant_blocks_before_expansion() {
+    let (words, _) = compile_source_with_options(FRAGMENT, ShaderKind::Fragment, None);
+    let mut module = parse_valid_module(&words);
+    let source = push_constant_target(&module);
+    clone_variable_with_fresh_id(&mut module, source);
+    let words = module.assemble();
+    let module = ReflectionModule::new(&words, ShaderStage::Fragment).unwrap();
+    assert_fragment_unsupported(
+        module
+            .push_constant_blocks(ShaderStage::Fragment)
+            .map(|_| ()),
     );
-    let used = replaced(
-        &used,
-        "outColor = texture(texSampler, fragTexCoord);",
-        "outColor = texture(texSampler, fragTexCoord) * push.tint;",
-    );
-    let unused = replaced(
-        FRAGMENT,
-        "layout(location = 0) out vec4 outColor;",
-        declaration,
-    );
+}
 
-    for source in [used, unused] {
+#[test]
+fn accepts_used_canonical_material_push_constants() {
+    let source = replaced(
+        FRAGMENT,
+        "outColor = texture(texSampler, fragTexCoord);",
+        "outColor = texture(texSampler, fragTexCoord) * material.baseColor;",
+    );
+    assert!(validate_fixture(&source, ShaderKind::Fragment, ShaderStage::Fragment).is_ok());
+}
+
+#[test]
+fn rejects_noncanonical_material_push_constants() {
+    let declaration = "layout(push_constant) uniform MaterialPushConstants {\n    layout(offset = 64) vec4 baseColor;\n} material;\n\n";
+    let missing = replaced(FRAGMENT, declaration, "");
+    let wrong_offset = replaced(
+        FRAGMENT,
+        "layout(offset = 64) vec4 baseColor;",
+        "layout(offset = 0) vec4 baseColor;",
+    );
+    let wrong_type = replaced(FRAGMENT, "vec4 baseColor", "vec3 baseColor");
+
+    for source in [missing, wrong_offset, wrong_type] {
         assert_fragment_unsupported(validate_fixture(
             &source,
             ShaderKind::Fragment,

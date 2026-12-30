@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine", "crates/demo"]
+members = ["crates/engine", "crates/demo", "crates/viewer"]
 resolver = "3"
 
 [workspace.package]
@@ -10,6 +10,7 @@ edition = "2024"
 ash = { version = "0.38", features = ["linked"] }
 ash-window = "0.13"
 eyre = "0.6"
+gltf = { version = "1.4.1", default-features = false, features = ["import", "utils"] }
 image = "0.25.8"
 nalgebra-glm = "0.21.0"
 shaderc = "0.10.1"

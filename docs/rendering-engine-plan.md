@@ -2,8 +2,8 @@
 
 ## Objective
 
-Turn this project into a reusable rendering engine library while keeping `demo`
-as a small binary that demonstrates the library with the Viking room scene.
+Turn this project into a reusable rendering engine library, with `demo` as a
+small Viking-room smoke test and `viewer` as a free-camera glTF map viewer.
 
 The refactor should preserve the working Vulkan 1.4 renderer, including Linux
 and macOS support, batched texture uploads, host-image-copy support with staging
@@ -11,17 +11,19 @@ fallback, resize handling, and validation-clean shutdown.
 
 ## Current state
 
-- The root manifest is a virtual Cargo workspace with two packages:
-  `crates/engine` for the reusable library and `crates/demo` for the
-  demonstration executable. The executable depends on the library by path, and
-  each package declares only its own direct dependencies.
-- `crates/demo/src/main.rs` owns `winit`, window creation, input, and
-  application lifecycle. `crates/demo/src/camera_controller.rs` owns the
-  free-camera controller. `crates/demo/src/demo.rs` owns Viking-room asset
-  loading, demo shader selection, camera setup, and two-object composition.
-  Both objects share one mesh but have independent materials, textures, and
-  transforms; the second texture is a generated checkerboard. The executable
-  crate also owns the demo assets and shader build script.
+- The root manifest is a virtual Cargo workspace with three packages:
+  `crates/engine` for the reusable library, `crates/demo` for a static-camera
+  smoke test, and `crates/viewer` for the interactive map viewer. Both
+  executables depend on the library by path, and each package declares only
+  its own direct dependencies.
+- `crates/demo/src/main.rs` owns the static-camera event loop and lifecycle.
+  `crates/demo/src/demo.rs` owns Viking-room assets, shader selection, camera
+  setup, two-object composition, and the destruction self-test. Both objects
+  share one mesh but have independent materials, textures, and transforms.
+- `crates/viewer/src/main.rs` owns the interactive event loop, input, and
+  retry policy. `camera_controller.rs` owns the free camera, `gltf.rs` owns
+  the restricted importer, and `viewer.rs` uploads the flattened map scene.
+  The viewer also owns its shaders and original asymmetric test asset.
 - `crates/engine/src/renderer.rs` owns the public `Renderer`/`RendererConfig`
   API, common initialization, resource creation/destruction, frame
   submission/presentation, recreation, deferred reclamation, and shutdown.
@@ -36,19 +38,20 @@ fallback, resize handling, and validation-clean shutdown.
   coordinates stored `GpuObject`, `GpuMesh`, `GpuTexture`, and `GpuMaterial`
   resources and the canonical pipeline. Each object owns its transform,
   descriptor pool, and descriptor sets. `GpuScene` owns the shared
-  per-flight-frame camera buffers, and each draw records its model as a 64-byte
-  push constant. `renderer/scene/sync.rs` reconciles the CPU scene with private
+  per-flight-frame camera buffers. Each draw records a 64-byte vertex model
+  push constant and a 16-byte fragment base-color factor at offset 64.
+  `renderer/scene/sync.rs` reconciles the CPU scene with private
   GPU objects and preserves deterministic draw order. `Renderer::new`
   initializes the shared frame data, resources and objects are created
   explicitly, and `Renderer::render` takes only a camera.
 - `crates/engine/src/lib.rs` re-exports the renderer, resource and object IDs,
   engine-owned input types, frame statuses, and typed errors.
   `crates/engine/src/backend/` contains the Vulkan implementation and RAII
-  object wrappers as a private library module. The executable handles retryable
+  object wrappers as a private library module. The viewer handles retryable
   recreation by matching `RenderError` directly.
-- The executable's GLSL shaders compile into `OUT_DIR` and are embedded with
+- Each executable's GLSL shaders compile into `OUT_DIR` and are embedded with
   `include_bytes!`; generated `.spv` files are absent from the source tree.
-  Models and textures resolve from the executable crate's `CARGO_MANIFEST_DIR`,
+  Assets resolve from each executable crate's `CARGO_MANIFEST_DIR`,
   independently of the process working directory.
 - Initialization unwind and the single-time command lifecycle use RAII object
   wrappers with stage-level failure-injection coverage.
@@ -60,25 +63,25 @@ fallback, resize handling, and validation-clean shutdown.
 
 ## Architectural decisions
 
-1. **Use a two-package Cargo workspace.** `crates/engine` is the library and
-   `crates/demo` is the executable, connected by a path dependency. Shared
-   versions live in `[workspace.dependencies]`, but each package declares only
-   the dependencies it uses so the demo and backend dependency sets remain
-   separate.
+1. **Use a three-package Cargo workspace.** `crates/engine` is the library;
+   `crates/demo` and `crates/viewer` are independent executables connected by
+   path dependencies. Shared versions live in `[workspace.dependencies]`, but
+   each package declares only the dependencies it uses. Parser dependencies
+   belong only to the viewer.
 2. **Keep the Vulkan backend private.** Do not expose `ash`, `vk-mem`, raw
    Vulkan handles, `Base`, or `DeviceData` through the public API, and do not
    declare backend dependencies in the executable package.
-3. **Keep the executable responsible for the event loop initially.** The library
-   owns rendering; the example owns window creation, input, demo assets, and
-   scene composition. An optional engine-owned runtime can be added later.
+3. **Keep the executables responsible for their event loops.** The library owns
+   rendering; each executable owns window creation, input, assets, and scene
+   composition. An optional engine-owned runtime can be added later.
 4. **Use engine-owned public data types.** Public APIs should use types such as
    `TextureFormat`, `Extent2D`, and `Extent3D`, not `vk::Format` or
    `vk::Extent3D`.
 5. **Use typed errors and frame statuses.** Library failures use
-   operation-specific `thiserror` variants, while `demo` uses `eyre` only for
-   reporting. Frame and resize calls return `FrameStatus`; Phase 4 introduces a
-   flat CPU `Scene` and explicit private frame phases without adding a general
-   render graph.
+   operation-specific `thiserror` variants, while executables use `eyre` only
+   for reporting. Frame and resize calls return `FrameStatus`; Phase 4
+   introduces a flat CPU `Scene` and explicit private frame phases without
+   adding a general render graph.
 6. **Avoid premature abstraction.** Do not introduce a multi-backend trait, ECS,
    bindless renderer, or general render graph before real examples require them.
 
@@ -117,21 +120,34 @@ crates/
 │       │   └── texture.rs
 │       ├── backend.rs # Private Vulkan implementation
 │       └── backend/  # Vulkan submodules and RAII object wrappers
-└── demo/                   # Demonstration executable package
+├── demo/                   # Static-camera smoke-test package
     ├── Cargo.toml
     ├── build.rs            # Demo shader compilation
     ├── src/
-    │   ├── main.rs         # Event loop, input, and lifecycle
-    │   ├── camera_controller.rs # Free-camera controller
-    │   └── demo.rs         # Assets, composition, and camera setup
+    │   ├── main.rs         # Static-camera event loop and lifecycle
+    │   └── demo.rs         # Assets, composition, and destruction self-test
     ├── models/
     ├── shaders/
     └── textures/
+└── viewer/                 # Interactive map-viewer package
+    ├── Cargo.toml
+    ├── build.rs            # Viewer shader compilation
+    ├── src/
+    │   ├── main.rs         # Interactive event loop and retry policy
+    │   ├── camera_controller.rs # Free-camera controller
+    │   ├── retry.rs        # Bounded recreation backoff
+    │   ├── gltf.rs         # Restricted static glTF importer
+    │   ├── gltf/           # Importer tests
+    │   └── viewer.rs       # Map upload and scene composition
+    ├── shaders/
+    └── assets/             # Original test map and provenance
 ```
 
-Run the demonstration with:
+Run the viewer and demonstration with:
 
 ```bash
+cargo run -p viewer
+cargo run -p viewer -- /path/to/map.gltf
 cargo run -p demo
 ```
 
@@ -156,18 +172,24 @@ cargo run -p demo -- --self-test
 
 ### `demo` binary
 
-- `EventLoop`, `Window`, and `ApplicationHandler` initially.
-- Demo assets and shader selection.
-- Scene composition.
-- Free-camera movement, mouse-look, and keyboard input.
-- Demo-specific error presentation.
+- `EventLoop`, `Window`, and `ApplicationHandler`.
+- Demo assets, shader selection, and static-camera scene composition.
+- Resource-destruction self-test and demo-specific error presentation.
+
+### `viewer` binary
+
+- Interactive event loop, free-camera input, and bounded recreation retry.
+- Restricted static glTF import and original test-asset provenance.
+- Map resource upload and flattened scene composition.
+- Viewer-specific error presentation.
 
 ## Public API boundary
 
 The current API initializes shared frame data, then creates resources and
 objects explicitly. Objects own their transforms and descriptors, while
 `GpuScene` owns shared per-frame camera buffers; recording a frame does not
-rebuild descriptor sets and pushes each model matrix before drawing:
+rebuild descriptor sets. Each draw pushes its model matrix and base-color
+factor before drawing:
 
 ```rust
 let shaders = ShaderSet {
@@ -189,6 +211,7 @@ let texture = renderer.create_texture(TextureData {
 let material = renderer.create_material(MaterialDesc {
     program,
     base_color: texture,
+    base_color_factor: [1.0; 4],
     sampler: SamplerDesc::default(),
 })?;
 let transform = Transform {
@@ -573,6 +596,11 @@ inspection, and found no correctness or lifetime issues. Deeper
 failure-injection and invocation-count tests remain optional future hardening.
 
 #### Shader-interface follow-up
+
+> **R2 supersession:** This follow-up and the modernization section below record
+> earlier interfaces. R2 additionally requires a canonical 16-byte fragment
+> base-color block at offset 64. Statements forbidding fragment push constants
+> are historical.
 
 Tasks and status:
 

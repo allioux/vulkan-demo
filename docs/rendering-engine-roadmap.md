@@ -1,6 +1,6 @@
 # Rendering-engine-first roadmap
 
-**Status: R0 and R1 complete; R2 is next**
+**Status: R0, R1, and R2 complete; R3 is next**
 
 Build a static map importer and a noclip free-camera viewer before adding game
 logic or collisions. The viewer should become explorable quickly and drive
@@ -127,6 +127,8 @@ runtime-tested. Lavapipe was not run.
 
 ### R2 — Restricted static glTF import
 
+**Result: complete**
+
 - Extract the final viewer application into `crates/viewer`.
 - Define plain CPU mesh, material, texture, and flattened-instance descriptions.
 - Import triangle lists, positions, texture coordinates, indices, node
@@ -148,6 +150,26 @@ runtime-tested. Lavapipe was not run.
 **Exit criteria:** the viewer loads and explores a small asymmetric glTF map
 that exposes axis, scale, winding, and UV mistakes. Invalid inputs produce
 actionable errors, and `demo` remains independent of parser dependencies.
+
+Only textures referenced by `baseColorTexture` are imported. The subset accepts
+8-bit luma, RGB, and RGBA images, plus nearest/linear non-mipmapped sampling
+with matching repeat or clamp-to-edge wrap modes. COLOR_0, skinning, morph
+targets, MASK/BLEND, and required extensions are rejected explicitly. The
+original test asset provenance is recorded in
+[`crates/viewer/assets/ASSETS.md`](../crates/viewer/assets/ASSETS.md).
+
+**Verification:** 173 tests, formatting, locked all-target checks, strict
+Clippy, rustdoc, Markdown links, and diff checks pass. The NVIDIA demo
+destruction self-test passes with synchronization validation. Native Wayland
+interaction tests covered movement, mouse-look, capture release, focus-loss
+clearing, resize, and clean shutdown. The final binary also passed a
+post-review render/resize/close smoke test, and screenshots were visually
+inspected. Invalid paths exit 1 with actionable errors.
+
+**Limits:** back-face culling remains disabled and mirrored-node winding is not
+yet validated. Optional extensions are ignored, including texture transforms
+when they are not required. GLB input, the confined-cursor fallback, and
+macOS/KosmicKrisp were not runtime-tested. Lavapipe was not run.
 
 ### R3 — Rendering essentials and import performance
 
@@ -264,8 +286,8 @@ requirement.
 
 1. **Free camera on the existing Viking room — complete.** R1 added the
    controller, input/focus behavior, and runtime validation described above.
-2. **Restricted glTF import into the viewer.** Use a small asymmetric map and
-   typed import failures to verify axes, scale, winding, UVs, and materials.
+2. **Restricted glTF import into the viewer — complete.** R2 added the
+   asymmetric map, typed import failures, and axis/scale/winding/UV checks.
 3. **Rendering essentials and import performance.** Add mipmaps and measure
    upload and scene construction before optimizing them.
 

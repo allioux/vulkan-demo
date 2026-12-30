@@ -20,6 +20,7 @@ use self::debug_utils::DebugUtilsMessenger;
 use self::objects::{CommandPool, Instance};
 use crate::backend::buffer::{Buffer, MappedBuffer};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
+use crate::scene::BASE_COLOR_PUSH_CONSTANT_OFFSET;
 use crate::validation::ValidationLog;
 
 pub mod buffer;
@@ -39,19 +40,23 @@ pub(crate) struct DrawCommand {
     pub(crate) pipeline: vk::Pipeline,
     pub(crate) pipeline_layout: vk::PipelineLayout,
     pub(crate) model: Mat4,
+    pub(crate) base_color_factor: [f32; 4],
     pub(crate) vertex_buffer: vk::Buffer,
     pub(crate) index_buffer: vk::Buffer,
     pub(crate) index_count: u32,
     pub(crate) descriptor_set: vk::DescriptorSet,
 }
 
-fn mat4_bytes(matrix: &Mat4) -> &[u8] {
-    let values = matrix.as_slice();
-    // SAFETY: Mat4 exposes 16 contiguous, initialized f32 values in column-major
-    // order. Reading their representation as bytes is valid for exactly this length.
+fn f32_bytes(values: &[f32]) -> &[u8] {
+    // SAFETY: A float slice exposes contiguous, initialized f32 values. Reading
+    // their representation as bytes is valid for exactly this length.
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
     }
+}
+
+fn mat4_bytes(matrix: &Mat4) -> &[u8] {
+    f32_bytes(matrix.as_slice())
 }
 
 pub struct PipelineDescriptor<'a> {
@@ -520,6 +525,13 @@ impl Base {
                     0,
                     mat4_bytes(&draw.model),
                 );
+                device.cmd_push_constants(
+                    command_buffer,
+                    draw.pipeline_layout,
+                    vk::ShaderStageFlags::FRAGMENT,
+                    BASE_COLOR_PUSH_CONSTANT_OFFSET,
+                    f32_bytes(&draw.base_color_factor),
+                );
                 device.cmd_draw_indexed(command_buffer, draw.index_count, 1, 0, 0, 0);
             }
             device.cmd_end_rendering(command_buffer);
@@ -932,7 +944,7 @@ mod tests {
     use nalgebra_glm::Mat4;
 
     use super::{
-        TransitionImageLayoutDesc, depth_aspect_mask, depth_attachment_barrier,
+        TransitionImageLayoutDesc, depth_aspect_mask, depth_attachment_barrier, f32_bytes,
         invalidate_with_wait, mat4_bytes,
     };
 
@@ -1039,6 +1051,16 @@ mod tests {
                 value.to_ne_bytes().as_slice(),
                 "matrix element {index} changed byte order"
             );
+        }
+    }
+
+    #[test]
+    fn base_color_push_constants_preserve_rgba_bytes() {
+        let factor: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
+        let bytes = f32_bytes(&factor);
+        assert_eq!(bytes.len(), 16);
+        for (index, value) in factor.iter().enumerate() {
+            assert_eq!(&bytes[index * 4..][..4], value.to_ne_bytes().as_slice());
         }
     }
 }

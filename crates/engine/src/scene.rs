@@ -15,6 +15,6 @@ pub use id::{MaterialId, MeshId, NodeId, ObjectId, ShaderProgramId, TextureId};
 pub use material::{AddressMode, Filter, MaterialDesc, SamplerDesc};
 pub use mesh::{MeshData, Vertex};
 pub use object::ObjectDesc;
-pub(crate) use shader::ShaderStage;
+pub(crate) use shader::{BASE_COLOR_PUSH_CONSTANT_OFFSET, ShaderStage};
 pub use shader::{ShaderInterface, ShaderSet, ShaderSource};
 pub use texture::{TextureData, TextureFormat};

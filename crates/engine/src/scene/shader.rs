@@ -4,11 +4,14 @@ use crate::error::{RenderError, Result};
 
 const SPIRV_HEADER_SIZE: usize = 5 * size_of::<u32>();
 
+pub(crate) const BASE_COLOR_PUSH_CONSTANT_OFFSET: u32 = 64;
+
 /// Shader-interface contract used to create a program and validate its modules.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ShaderInterface {
     /// Position/color/texture-coordinate vertices, a two-mat4 camera uniform
-    /// buffer, a 64-byte model push constant, and one combined image sampler.
+    /// buffer, one combined image sampler, a 64-byte vertex model push constant,
+    /// and a 16-byte fragment base-color factor at push-constant offset 64.
     ///
     /// Each module must declare the canonical descriptors for its stage. The
     /// declarations are checked module-wide, including descriptors used only by
@@ -16,8 +19,9 @@ pub enum ShaderInterface {
     /// expected declarations and unexpected declarations (even unused ones) are
     /// rejected. Vertex inputs must use component zero and appear in the
     /// entry-point interface. The vertex stage must declare the canonical model
-    /// push-constant block; fragment push constants and noncanonical model
-    /// layouts are rejected. Integer or depth sampled images are not supported;
+    /// push-constant block, and the fragment stage must declare the canonical
+    /// base-color block. Noncanonical layouts are rejected. Integer or depth
+    /// sampled images are not supported;
     /// image depth 2 (unknown) is accepted for the engine's known colour
     /// textures, while reserved values are rejected.
     TexturedMaterial,

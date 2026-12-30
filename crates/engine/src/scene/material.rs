@@ -35,6 +35,8 @@ impl Default for SamplerDesc {
 pub struct MaterialDesc {
     pub program: ShaderProgramId,
     pub base_color: TextureId,
+    /// RGBA multiplier applied to the base-color texture.
+    pub base_color_factor: [f32; 4],
     pub sampler: SamplerDesc,
 }
 

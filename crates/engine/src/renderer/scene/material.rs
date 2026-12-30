@@ -10,6 +10,7 @@ pub(crate) struct GpuMaterial {
     sampler: Arc<Sampler>,
     program_id: ShaderProgramId,
     texture_id: TextureId,
+    base_color_factor: [f32; 4],
 }
 
 impl GpuMaterial {
@@ -17,6 +18,7 @@ impl GpuMaterial {
         base: &Base,
         program_id: ShaderProgramId,
         texture_id: TextureId,
+        base_color_factor: [f32; 4],
         sampler_desc: SamplerDesc,
     ) -> Result<Self> {
         let properties = unsafe {
@@ -38,7 +40,9 @@ impl GpuMaterial {
             .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
             .mip_lod_bias(0.0)
             .min_lod(0.0)
-            .max_lod(0.0);
+            // A positive max LOD is required for minification filter selection.
+            // The Vulkan spec suggests 0.25 for non-mipmapped GL filters.
+            .max_lod(0.25);
 
         let sampler = Sampler::new(
             &base.device_data.device,
@@ -49,6 +53,7 @@ impl GpuMaterial {
             sampler,
             program_id,
             texture_id,
+            base_color_factor,
         })
     }
 
@@ -58,6 +63,10 @@ impl GpuMaterial {
 
     pub(crate) fn texture_id(&self) -> TextureId {
         self.texture_id
+    }
+
+    pub(crate) fn base_color_factor(&self) -> [f32; 4] {
+        self.base_color_factor
     }
 
     pub(crate) fn sampler_handle(&self) -> vk::Sampler {

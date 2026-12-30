@@ -6,9 +6,11 @@ use nalgebra_glm::Mat4;
 use rspirv::spirv;
 
 use crate::error::{ReflectionError, RenderError, Result};
-use crate::scene::{ShaderInterface, ShaderSource, ShaderStage, Vertex};
+use crate::scene::{
+    BASE_COLOR_PUSH_CONSTANT_OFFSET, ShaderInterface, ShaderSource, ShaderStage, Vertex,
+};
 
-use super::frame_data::{CameraUniform, ModelPushConstants};
+use super::frame_data::{CameraUniform, MaterialPushConstants, ModelPushConstants};
 
 mod reflection;
 #[cfg(test)]
@@ -83,11 +85,17 @@ fn descriptor_set_layout_bindings() -> [vk::DescriptorSetLayoutBinding<'static>;
     ]
 }
 
-fn push_constant_ranges() -> [vk::PushConstantRange; 1] {
-    [vk::PushConstantRange::default()
-        .stage_flags(vk::ShaderStageFlags::VERTEX)
-        .offset(0)
-        .size(size_of::<ModelPushConstants>() as u32)]
+fn push_constant_ranges() -> [vk::PushConstantRange; 2] {
+    [
+        vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::VERTEX)
+            .offset(0)
+            .size(size_of::<ModelPushConstants>() as u32),
+        vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+            .offset(BASE_COLOR_PUSH_CONSTANT_OFFSET)
+            .size(size_of::<MaterialPushConstants>() as u32),
+    ]
 }
 
 pub(crate) fn reflection_error(stage: ShaderStage, error: &'static str) -> RenderError {
@@ -191,6 +199,24 @@ fn is_canonical_model_push_constant_block(block: &Block) -> bool {
         &[offset_of!(ModelPushConstants, model)],
         size_of::<ModelPushConstants>(),
     )
+}
+
+fn is_canonical_material_push_constant_block(block: &Block) -> bool {
+    let offset = BASE_COLOR_PUSH_CONSTANT_OFFSET as usize;
+    let member_size = size_of::<MaterialPushConstants>();
+    has_usize_value(block.size, offset + member_size)
+        && has_usize_value(block.padded_size, offset + member_size)
+        && block.members.len() == 1
+        && block.members.first().is_some_and(|member| {
+            has_usize_value(member.offset, offset)
+                && has_usize_value(member.size, member_size)
+                && has_usize_value(member.padded_size, member_size)
+                && member.numeric.kind == NumericKind::Vector
+                && member.numeric.scalar == Some(SampledScalar::Float(32))
+                && member.numeric.vector_components == 4
+                && !member.is_array
+                && !member.has_members
+        })
 }
 
 fn is_canonical_sampled_image(image: &ImageTraits) -> bool {
@@ -310,11 +336,16 @@ fn validate_push_constants(
     }
 
     for (block, range) in actual.iter().zip(expected) {
-        let valid = match layout.interface {
-            ShaderInterface::TexturedMaterial => {
+        let valid = match (layout.interface, stage) {
+            (ShaderInterface::TexturedMaterial, ShaderStage::Vertex) => {
                 range.offset == 0
                     && has_usize_value(Some(range.size), size_of::<ModelPushConstants>())
                     && is_canonical_model_push_constant_block(block)
+            }
+            (ShaderInterface::TexturedMaterial, ShaderStage::Fragment) => {
+                range.offset == BASE_COLOR_PUSH_CONSTANT_OFFSET
+                    && has_usize_value(Some(range.size), size_of::<MaterialPushConstants>())
+                    && is_canonical_material_push_constant_block(block)
             }
         };
         if !valid {

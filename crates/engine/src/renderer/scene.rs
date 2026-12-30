@@ -222,6 +222,7 @@ impl GpuScene {
         base: &Base,
         program_id: ShaderProgramId,
         texture_id: TextureId,
+        base_color_factor: [f32; 4],
         sampler: SamplerDesc,
     ) -> Result<MaterialId> {
         if self.resources.programs.get(program_id).is_none() {
@@ -230,7 +231,7 @@ impl GpuScene {
         if self.resources.textures.get(texture_id).is_none() {
             return Err(RenderError::InvalidTextureId(texture_id));
         }
-        let material = GpuMaterial::new(base, program_id, texture_id, sampler)?;
+        let material = GpuMaterial::new(base, program_id, texture_id, base_color_factor, sampler)?;
         Ok(self.resources.materials.insert(material))
     }
 
@@ -411,6 +412,7 @@ impl GpuScene {
                     pipeline: program.pipeline(),
                     pipeline_layout: program.pipeline_layout(),
                     model: object.transform().to_matrix(),
+                    base_color_factor: material.base_color_factor(),
                     vertex_buffer: mesh.vertex_buffer(),
                     index_buffer: mesh.index_buffer(),
                     index_count: mesh.index_count(),

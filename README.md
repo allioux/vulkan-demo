@@ -1,15 +1,30 @@
 # Engine
 
 A Vulkan 1.4 rendering engine in Rust, with a small demo and a free-camera map
-viewer project.
+viewer.
 
 ![Viking-room demo.](/images/viking_room.gif)
 
 ## Requirements
 
-- A Rust toolchain and GitHub SSH access for the pinned Git dependencies.
+- A Rust toolchain, crates.io access, and GitHub SSH access for pinned Git
+  dependencies.
 - A Vulkan 1.4 loader and physical-device driver.
 - Optionally, the Vulkan validation layer for debug runs.
+
+## Run the viewer
+
+```sh
+cargo run -p viewer
+cargo run -p viewer -- /path/to/map.gltf
+```
+
+The default is an original asymmetric glTF test map. WASD moves, Q/E moves
+down/up, and Shift increases speed. Click to capture the mouse; Escape releases
+it, and a second Escape exits.
+
+The importer accepts a restricted, opaque, unlit glTF subset. Unsupported or
+invalid input produces an actionable error.
 
 ## Run the demo
 
@@ -18,11 +33,8 @@ cargo run -p demo
 cargo run -p demo -- --self-test
 ```
 
-WASD moves, Q/E moves down/up, and Shift increases speed. Click to capture
-the mouse; Escape releases it, and a second Escape exits.
-
-The self-test is a resource and scene smoke test, not a rendering-correctness
-proof. Use an external timeout when automating it.
+The demo uses a static camera. The self-test is a resource and scene smoke test,
+not a rendering-correctness proof. Use an external timeout when automating it.
 
 ## Use from another workspace
 

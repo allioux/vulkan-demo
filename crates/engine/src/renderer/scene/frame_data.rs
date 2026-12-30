@@ -28,6 +28,12 @@ pub(crate) struct ModelPushConstants {
     pub(crate) model: Mat4,
 }
 
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct MaterialPushConstants {
+    pub(crate) base_color: [f32; 4],
+}
+
 pub(crate) struct CameraBuffers {
     buffers: Vec<MappedBuffer<CameraUniform>>,
 }
@@ -65,6 +71,7 @@ mod tests {
     use std::mem::offset_of;
 
     use super::*;
+    use crate::scene::BASE_COLOR_PUSH_CONSTANT_OFFSET;
 
     #[test]
     fn cpu_layouts_match_the_canonical_shader_contract() {
@@ -73,5 +80,12 @@ mod tests {
         assert_eq!(size_of::<CameraUniform>(), 128);
         assert_eq!(offset_of!(CameraUniform, view), 0);
         assert_eq!(offset_of!(CameraUniform, proj), 64);
+        assert_eq!(size_of::<MaterialPushConstants>(), 16);
+        assert_eq!(offset_of!(MaterialPushConstants, base_color), 0);
+        assert_eq!(BASE_COLOR_PUSH_CONSTANT_OFFSET as usize, 64);
+        assert_eq!(
+            BASE_COLOR_PUSH_CONSTANT_OFFSET as usize + size_of::<MaterialPushConstants>(),
+            80
+        );
     }
 }

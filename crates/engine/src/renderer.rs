@@ -200,8 +200,14 @@ impl Renderer {
         desc: MaterialDesc,
     ) -> std::result::Result<MaterialId, RenderError> {
         self.reclaim_completed_slots()?;
+        let MaterialDesc {
+            program,
+            base_color,
+            base_color_factor,
+            sampler,
+        } = desc;
         self.scene
-            .create_material(&self.base, desc.program, desc.base_color, desc.sampler)
+            .create_material(&self.base, program, base_color, base_color_factor, sampler)
     }
 
     pub fn create_object(

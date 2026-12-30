@@ -10,8 +10,6 @@ use eyre::{Result as EyreResult, eyre};
 use image::ImageReader;
 use nalgebra_glm::Mat4;
 
-use crate::camera_controller::CameraController;
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DemoError {
     #[error("Failed to load the example model: {0}")]
@@ -91,11 +89,13 @@ pub(crate) fn create_object_descs(
     let room_material = renderer.create_material(MaterialDesc {
         program,
         base_color: room_texture,
+        base_color_factor: [1.0; 4],
         sampler: SamplerDesc::default(),
     })?;
     let checker_material = renderer.create_material(MaterialDesc {
         program,
         base_color: checker_texture,
+        base_color_factor: [1.0; 4],
         sampler: SamplerDesc::default(),
     })?;
 
@@ -196,7 +196,7 @@ pub(crate) fn run_destruction_cycle(
     demo: &mut Demo,
     frames_in_flight: u32,
 ) -> EyreResult<()> {
-    let camera = demo.controller.camera();
+    let camera = demo.camera;
     assert!(renderer.create_textures(Vec::new())?.is_empty());
 
     let ShaderSet { fragment, .. } = demo_shaders();
@@ -219,6 +219,7 @@ pub(crate) fn run_destruction_cycle(
     let material = renderer.create_material(MaterialDesc {
         program,
         base_color: texture,
+        base_color_factor: [1.0; 4],
         sampler: SamplerDesc::default(),
     })?;
     let desc = ObjectDesc {
@@ -244,6 +245,7 @@ pub(crate) fn run_destruction_cycle(
     let stale_material = renderer.create_material(MaterialDesc {
         program,
         base_color: texture,
+        base_color_factor: [1.0; 4],
         sampler: SamplerDesc::default(),
     })?;
     renderer.destroy_material(stale_material)?;
@@ -331,6 +333,7 @@ pub(crate) fn run_destruction_cycle(
     let recycled_material = renderer.create_material(MaterialDesc {
         program: recycled_program,
         base_color: recycled_texture,
+        base_color_factor: [1.0; 4],
         sampler: SamplerDesc::default(),
     })?;
     assert!(recycled_program != program);
@@ -361,7 +364,7 @@ pub(crate) fn run_destruction_cycle(
 }
 
 pub(crate) struct Demo {
-    pub(crate) controller: CameraController,
+    pub(crate) camera: Camera,
     scene: Scene,
 }
 
@@ -380,10 +383,7 @@ impl Demo {
             near_plane: 0.1,
             far_plane: 1000.0,
         };
-        Ok(Self {
-            controller: CameraController::new(camera),
-            scene,
-        })
+        Ok(Self { camera, scene })
     }
 
     pub fn scene(&self) -> &Scene {
