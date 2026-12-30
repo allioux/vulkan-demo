@@ -7,15 +7,37 @@ const SPIRV_HEADER_SIZE: usize = 5 * size_of::<u32>();
 /// Shader-interface contract used to create a program and validate its modules.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ShaderInterface {
-    /// Position/color/texture-coordinate vertices, a three-mat4 uniform buffer,
-    /// and one combined image sampler for a textured material.
+    /// Position/color/texture-coordinate vertices, a two-mat4 camera uniform
+    /// buffer, a 64-byte model push constant, and one combined image sampler.
+    ///
+    /// Each module must declare the canonical descriptors for its stage. The
+    /// declarations are checked module-wide, including descriptors used only by
+    /// helper functions. Expected declarations may be unused, but missing
+    /// expected declarations and unexpected declarations (even unused ones) are
+    /// rejected. Vertex inputs must use component zero and appear in the
+    /// entry-point interface. The vertex stage must declare the canonical model
+    /// push-constant block; fragment push constants and noncanonical model
+    /// layouts are rejected. Integer or depth sampled images are not supported;
+    /// image depth 2 (unknown) is accepted for the engine's known colour
+    /// textures, while reserved values are rejected.
     TexturedMaterial,
 }
 
 /// Vertex and fragment shaders for a shader program.
 ///
 /// The selected [`ShaderInterface`] defines the required entry points, vertex
-/// inputs, descriptor bindings, uniform layout, and sampled-image interface.
+/// inputs, descriptor bindings, uniform and push-constant layouts, and the
+/// sampled-image interface. Validation examines the final SPIR-V rather than
+/// the source language. In particular, these matrices must have the canonical column-major
+/// float32 4x4 memory layout; source-level matrix modifiers from GLSL, HLSL, or
+/// DXC do not override that requirement. A producer such as DXC is supported
+/// only when its emitted layout and matrix math match this contract.
+///
+/// Modules may target SPIR-V 1.0 through 1.6. A private, bounded Rust reader
+/// checks the global reflection data without entering a C parser or the
+/// general `rspirv::binary` parser. Unsupported operations, including
+/// spec-constant operations and continued structs, are rejected rather than
+/// allowed to bypass the canonical interface checks.
 #[derive(Debug)]
 pub struct ShaderSet {
     pub vertex: ShaderSource,

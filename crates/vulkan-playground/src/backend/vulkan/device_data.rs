@@ -7,6 +7,7 @@ use ash::vk::TaggedStructure;
 
 use super::SurfaceData;
 use super::capabilities;
+use super::info::DeviceInfo;
 use super::objects::{Allocator, Device, Instance};
 use crate::error::{RenderError, Result, VkResultExt};
 
@@ -15,6 +16,7 @@ const PORTABILITY_SUBSET_NAME: &CStr = c"VK_KHR_portability_subset";
 pub struct DeviceData {
     pub allocator: Option<Arc<Allocator>>,
     pub device: Arc<Device>,
+    pub device_info: DeviceInfo,
     pub physical_device: vk::PhysicalDevice,
     pub queue_family_index: u32,
     pub surface_extent: vk::Extent2D,
@@ -149,6 +151,7 @@ impl DeviceData {
             );
             let mut device_data = DeviceData {
                 device: Arc::clone(&device),
+                device_info: DeviceInfo::new(instance, physical_device, &enabled_extension_names),
                 physical_device,
                 allocator: None,
                 queue_family_index,

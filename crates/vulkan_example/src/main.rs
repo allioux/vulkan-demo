@@ -17,6 +17,14 @@ use winit::{
 
 use vulkan_playground::{FrameStatus, RenderError, Renderer, ShaderInterface};
 
+fn joined_or_none(values: &[String]) -> String {
+    if values.is_empty() {
+        "none".to_owned()
+    } else {
+        values.join(", ")
+    }
+}
+
 struct Application {
     renderer: Option<Renderer>,
     demo: Option<Demo>,
@@ -86,6 +94,38 @@ impl Application {
         let run_self_test = self.run_self_test;
         let result: Result<(Renderer, Demo)> = (|| {
             let mut renderer = Renderer::new(window, config)?;
+            let instance_info = renderer.instance_info();
+            let device_info = renderer.device_info();
+            println!(
+                "Using Vulkan device: {} (driver: {})",
+                device_info.name,
+                device_info.driver_name.as_deref().unwrap_or("unknown")
+            );
+            println!("  type: {}", device_info.device_type);
+            println!("  API version: {}", device_info.api_version);
+            println!("  driver version: {:#x}", device_info.driver_version);
+            if let Some(driver_info) = &device_info.driver_info {
+                println!("  driver info: {driver_info}");
+            }
+            println!(
+                "  vendor/device IDs: {:#06x}/{:#06x}",
+                device_info.vendor_id, device_info.device_id
+            );
+            println!(
+                "  device extensions: {}",
+                joined_or_none(&device_info.extensions)
+            );
+            println!("Vulkan instance:");
+            println!("  version: {}", instance_info.instance_version);
+            println!(
+                "  requested API version: {}",
+                instance_info.requested_api_version
+            );
+            println!(
+                "  instance extensions: {}",
+                joined_or_none(&instance_info.extensions)
+            );
+            println!("  layers: {}", joined_or_none(&instance_info.layers));
             let program =
                 renderer.create_shader_program(shaders, ShaderInterface::TexturedMaterial)?;
             let objects =

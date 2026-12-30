@@ -3,12 +3,11 @@ use std::sync::Arc;
 use ash::vk;
 
 use crate::backend::vulkan::Base;
-use crate::backend::vulkan::buffer::{Buffer, MappedBuffer};
 use crate::backend::vulkan::objects::{DescriptorPool, DescriptorSetLayout, DescriptorSetList};
 use crate::error::{RenderError, Result, VkResultExt};
 use crate::scene::{MaterialId, MeshId, ObjectDesc, Transform};
 
-use super::UniformBufferObject;
+use super::frame_data::CameraBuffers;
 use super::material::GpuMaterial;
 use super::texture::GpuTexture;
 
@@ -16,16 +15,16 @@ pub(crate) struct GpuObject {
     mesh_id: MeshId,
     material_id: MaterialId,
     transform: Transform,
-    // Descriptor sets reference the uniform buffers and material resources, so
-    // they must be dropped first. Objects themselves drop before materials.
+    // Descriptor sets reference the shared camera buffers and material resources,
+    // so they drop before materials and the scene's camera buffers.
     descriptor_sets: DescriptorSetList,
-    uniform_buffers: Vec<MappedBuffer<UniformBufferObject>>,
 }
 
 impl GpuObject {
     pub(crate) fn new(
         base: &Base,
         layout: &Arc<DescriptorSetLayout>,
+        camera_buffers: &CameraBuffers,
         desc: ObjectDesc,
         material: &GpuMaterial,
         texture: &GpuTexture,
@@ -36,18 +35,6 @@ impl GpuObject {
             material: material_id,
             transform,
         } = desc;
-        let allocator = Arc::clone(base.device_data.allocator()?);
-        let buffer_size = size_of::<UniformBufferObject>() as u64;
-        let mut uniform_buffers = vec![];
-        for _ in 0..in_flight_frames {
-            let buffer = Buffer::new(
-                Arc::clone(&allocator),
-                buffer_size,
-                vk::BufferUsageFlags::UNIFORM_BUFFER,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            )?;
-            uniform_buffers.push(MappedBuffer::new(buffer)?);
-        }
 
         let ubo_pool_size = vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::UNIFORM_BUFFER)
@@ -87,10 +74,7 @@ impl GpuObject {
         );
 
         for i in 0..in_flight_frames {
-            let ubo_info = vk::DescriptorBufferInfo::default()
-                .buffer(uniform_buffers[i as usize].handle())
-                .offset(0)
-                .range(size_of::<UniformBufferObject>() as u64);
+            let ubo_info = camera_buffers.buffer_info(i as usize);
             let ubo_descriptor_write = vk::WriteDescriptorSet::default()
                 .dst_set(descriptor_sets[i as usize])
                 .dst_binding(0)
@@ -122,7 +106,6 @@ impl GpuObject {
             material_id,
             transform,
             descriptor_sets,
-            uniform_buffers,
         })
     }
 
@@ -144,13 +127,5 @@ impl GpuObject {
 
     pub(crate) fn descriptor_set(&self, frame_index: usize) -> vk::DescriptorSet {
         self.descriptor_sets[frame_index]
-    }
-
-    pub(crate) fn update_uniform(
-        &mut self,
-        uniform: &UniformBufferObject,
-        frame_index: usize,
-    ) -> Result<()> {
-        self.uniform_buffers[frame_index].copy_from_slice(std::slice::from_ref(uniform))
     }
 }

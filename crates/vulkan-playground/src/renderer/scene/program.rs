@@ -67,7 +67,8 @@ impl GpuProgram {
 
             let descriptor_set_layout_handle = descriptor_set_layout.handle();
             let pipeline_layout_info = vk::PipelineLayoutCreateInfo::default()
-                .set_layouts(std::slice::from_ref(&descriptor_set_layout_handle));
+                .set_layouts(std::slice::from_ref(&descriptor_set_layout_handle))
+                .push_constant_ranges(&layout.push_constant_ranges);
             let pipeline_layout = PipelineLayout::new(
                 &base.device_data.device,
                 base.device_data

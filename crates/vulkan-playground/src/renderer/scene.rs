@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use ash::vk;
-use nalgebra_glm::Mat4;
 
 use crate::backend::vulkan::objects::CommandPool;
 use crate::backend::vulkan::{Base, DrawCommand};
@@ -12,6 +11,7 @@ use crate::scene::{
     ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
 };
 
+mod frame_data;
 mod material;
 mod mesh;
 mod object;
@@ -20,20 +20,13 @@ mod retirement;
 mod shader;
 mod texture;
 
+use frame_data::{CameraBuffers, CameraUniform};
 use material::GpuMaterial;
 use mesh::GpuMesh;
 use object::GpuObject;
 use program::GpuProgram;
 use retirement::Retirements;
 use texture::GpuTexture;
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub(crate) struct UniformBufferObject {
-    model: Mat4,
-    view: Mat4,
-    proj: Mat4,
-}
 
 struct GpuResources {
     // Fields drop in declaration order. Objects reference materials and meshes;
@@ -62,15 +55,18 @@ pub(crate) struct GpuScene {
     // Retired objects can reference active dependencies, so they drop first.
     retirements: Retirements,
     resources: GpuResources,
+    // Active and retired descriptor sets reference these buffers, so they drop last.
+    camera_buffers: CameraBuffers,
 }
 
 impl GpuScene {
-    pub(crate) fn new(in_flight_frames: u32) -> Self {
-        Self {
+    pub(crate) fn new(base: &Base, in_flight_frames: u32) -> Result<Self> {
+        Ok(Self {
             in_flight_frames,
             retirements: Retirements::new(in_flight_frames),
             resources: GpuResources::empty(),
-        }
+            camera_buffers: CameraBuffers::new(base, in_flight_frames)?,
+        })
     }
 
     pub(crate) fn create_shader_program(
@@ -163,6 +159,7 @@ impl GpuScene {
         let object = GpuObject::new(
             base,
             program.descriptor_set_layout(),
+            &self.camera_buffers,
             desc,
             material,
             texture,
@@ -291,22 +288,12 @@ impl GpuScene {
         self.retirements.reclaim_slot(frame_index);
     }
 
-    pub(crate) fn uniforms(
+    pub(crate) fn camera_uniform(
         &self,
         camera: &Camera,
         aspect_ratio: f32,
-    ) -> Result<Vec<UniformBufferObject>> {
-        let (view, proj) = camera.matrices(aspect_ratio)?;
-        Ok(self
-            .resources
-            .objects
-            .iter()
-            .map(|(_, object)| UniformBufferObject {
-                model: object.transform().to_matrix(),
-                view,
-                proj,
-            })
-            .collect())
+    ) -> Result<CameraUniform> {
+        CameraUniform::new(camera, aspect_ratio)
     }
 
     pub(crate) fn record(
@@ -339,6 +326,7 @@ impl GpuScene {
                 DrawCommand {
                     pipeline: program.pipeline(),
                     pipeline_layout: program.pipeline_layout(),
+                    model: object.transform().to_matrix(),
                     vertex_buffer: mesh.vertex_buffer(),
                     index_buffer: mesh.index_buffer(),
                     index_count: mesh.index_count(),
@@ -354,15 +342,11 @@ impl GpuScene {
         )
     }
 
-    pub(crate) fn update_uniforms(
+    pub(crate) fn update_camera_uniform(
         &mut self,
-        uniforms: Vec<UniformBufferObject>,
+        uniform: &CameraUniform,
         frame_index: usize,
     ) -> Result<()> {
-        debug_assert_eq!(self.resources.objects.len(), uniforms.len());
-        for (object, uniform) in self.resources.objects.values_mut().zip(uniforms) {
-            object.update_uniform(&uniform, frame_index)?;
-        }
-        Ok(())
+        self.camera_buffers.update(uniform, frame_index)
     }
 }

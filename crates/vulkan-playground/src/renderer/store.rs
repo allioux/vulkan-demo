@@ -86,10 +86,6 @@ impl<I: ResourceId, T> ResourceStore<I, T> {
         })
     }
 
-    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut T> + '_ {
-        self.slots.iter_mut().filter_map(|slot| slot.value.as_mut())
-    }
-
     pub(crate) fn remove(&mut self, id: I) -> Option<T> {
         if id.owner() != self.owner {
             return None;
@@ -104,6 +100,7 @@ impl<I: ResourceId, T> ResourceStore<I, T> {
         Some(value)
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.slots
             .iter()

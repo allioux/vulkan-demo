@@ -13,7 +13,13 @@ The demo uses the public resource API to render two objects that share one mesh 
 
 Each package declares only its own dependencies. In particular, demo-only crates such as `eyre`, `image`, and `tobj` are not dependencies of the library.
 
-The executable's GLSL shaders are compiled into Cargo's `OUT_DIR` and embedded in the binary; generated `.spv` files are not stored in the source tree. When creating a shader program, the library validates each module's entry point, stage, vertex inputs, and descriptor interface against the selected `ShaderInterface` before creating the Vulkan pipeline. Models and textures resolve relative to the executable crate, so the demonstration does not depend on the caller's working directory.
+The executable's GLSL shaders are compiled into Cargo's `OUT_DIR` and embedded in the binary; generated `.spv` files are not stored in the source tree. When creating a shader program, the library validates each module's single entry point and stage, canonical vertex inputs, all module descriptor declarations, the two-mat4 camera uniform block, the 64-byte model push-constant block, and sampled-image type against the selected `ShaderInterface` before creating the Vulkan pipeline. Vertex inputs must use the canonical locations and component zero, and global inputs omitted from the entry-point interface are rejected. Descriptor validation is module-wide, including helper-function and unused declarations: expected declarations may be unused, while missing expected declarations and unexpected declarations are rejected. Integer samplers, depth images, and reserved image-depth values are rejected; depth value 2 (unknown) is accepted for the engine's known colour textures.
+
+Matrix validation checks the final SPIR-V memory layout, not source-language modifiers. The camera UBO contains column-major float32 `view` and `proj` matrices at offsets 0 and 64, totaling 128 bytes. The model push-constant block contains one column-major float32 `model` matrix at offset 0, totaling 64 bytes. GLSL, HLSL, and DXC inputs are therefore judged by their emitted layout and matrix math; incompatible row-major output is rejected rather than accepted on the basis of its source declaration.
+
+The renderer shares one camera UBO per flight frame across all objects and records each object's current model matrix with `vkCmdPushConstants` immediately before its draw. This removes per-object camera duplication and per-object uniform-buffer allocation.
+
+Shaders may target SPIR-V 1.0 through 1.6. Reflection uses a private, bounded Rust reader for the global module data; it does not call the old C parser or `rspirv::binary` on production input. The reader checks instruction boundaries, IDs, strings, and decoration groups, and rejects unsupported operations such as spec-constant operations and continued structs instead of allowing them to bypass canonical layout validation. This remains a canonical material interface, not a general SPIR-V semantic validator or an arbitrary shader-graph API. Models and textures resolve relative to the executable crate, so the demonstration does not depend on the caller's working directory.
 
 Run the demonstration from the workspace root:
 
@@ -26,6 +32,8 @@ Normal launches create only the persistent demo scene. To also exercise deferred
 ```sh
 cargo run -p vulkan_example -- --self-test
 ```
+
+At startup, the demo logs the selected device and driver, instance and device API versions, and the enabled extensions and layers. On Linux, setting `VK_DRIVER_FILES` to one ICD JSON file forces that driver—for example, `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json cargo run -p vulkan_example` selects NVIDIA.
 
 ## Requirements
 

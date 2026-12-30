@@ -18,6 +18,7 @@ pub(crate) mod retirement;
 pub(crate) mod scene;
 pub(crate) mod store;
 
+pub use crate::backend::vulkan::{DeviceInfo, InstanceInfo, VulkanVersion};
 pub use frame::FrameStatus;
 use frame::{FrameState, complete_recreation, is_fatal_recreation_error, recreation_outcome};
 use resources::{
@@ -69,7 +70,7 @@ impl Renderer {
         let (command_pool, command_buffers) = create_command_resources(&base, in_flight_frames)?;
         base.enable_depth_buffering(&command_pool)?;
 
-        let scene = GpuScene::new(in_flight_frames);
+        let scene = GpuScene::new(&base, in_flight_frames)?;
         let (image_available_semaphores, render_finished_semaphores, in_flight_fences) =
             create_frame_synchronization(&base, in_flight_frames)?;
 
@@ -90,6 +91,16 @@ impl Renderer {
         config: RendererConfig,
     ) -> std::result::Result<Self, RenderError> {
         Self::initialize(window, config)
+    }
+
+    /// Returns information about the Vulkan instance and its enabled layers and extensions.
+    pub fn instance_info(&self) -> &InstanceInfo {
+        &self.base.instance_info
+    }
+
+    /// Returns information about the selected Vulkan physical device.
+    pub fn device_info(&self) -> &DeviceInfo {
+        &self.base.device_data.device_info
     }
 
     fn reclaim_completed_slots(&mut self) -> Result<()> {
@@ -227,9 +238,9 @@ impl Renderer {
         };
 
         let extent = self.base.device_data.surface_extent;
-        let uniforms = self
+        let camera_uniform = self
             .scene
-            .uniforms(camera, extent.width as f32 / extent.height as f32)?;
+            .camera_uniform(camera, extent.width as f32 / extent.height as f32)?;
 
         let device = &self.base.device_data.device;
         unsafe {
@@ -271,7 +282,8 @@ impl Renderer {
                         image_index as usize,
                         frame_index,
                     )?;
-                    self.scene.update_uniforms(uniforms, frame_index)?;
+                    self.scene
+                        .update_camera_uniform(&camera_uniform, frame_index)?;
 
                     let render_finished_semaphore =
                         self.render_finished_semaphores[image_index as usize];

@@ -3,19 +3,19 @@ use std::mem::offset_of;
 
 use ash::vk;
 use nalgebra_glm::Mat4;
-use spirv_reflect::ffi;
+use rspirv::spirv;
 
 use crate::error::{ReflectionError, RenderError, Result};
 use crate::scene::{ShaderInterface, ShaderSource, ShaderStage, Vertex};
 
-use super::UniformBufferObject;
+use super::frame_data::{CameraUniform, ModelPushConstants};
 
 mod reflection;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use reflection::Module as ReflectionModule;
-use reflection::{Block, BlockMember, ImageTraits, InputVariable};
+use reflection::{Block, BlockMember, ImageTraits, InputVariable, NumericKind, SampledScalar};
 
 const DESCRIPTOR_SET: u32 = 0;
 
@@ -24,6 +24,7 @@ pub(crate) struct ShaderLayout {
     pub(crate) vertex_binding: vk::VertexInputBindingDescription,
     pub(crate) vertex_attributes: Vec<vk::VertexInputAttributeDescription>,
     pub(crate) descriptor_bindings: Vec<vk::DescriptorSetLayoutBinding<'static>>,
+    pub(crate) push_constant_ranges: Vec<vk::PushConstantRange>,
 }
 
 impl ShaderLayout {
@@ -34,6 +35,7 @@ impl ShaderLayout {
                 vertex_binding: vertex_binding_description(),
                 vertex_attributes: vertex_attribute_descriptions(),
                 descriptor_bindings: descriptor_set_layout_bindings().into_iter().collect(),
+                push_constant_ranges: push_constant_ranges().into_iter().collect(),
             },
         }
     }
@@ -81,6 +83,13 @@ fn descriptor_set_layout_bindings() -> [vk::DescriptorSetLayoutBinding<'static>;
     ]
 }
 
+fn push_constant_ranges() -> [vk::PushConstantRange; 1] {
+    [vk::PushConstantRange::default()
+        .stage_flags(vk::ShaderStageFlags::VERTEX)
+        .offset(0)
+        .size(size_of::<ModelPushConstants>() as u32)]
+}
+
 pub(crate) fn reflection_error(stage: ShaderStage, error: &'static str) -> RenderError {
     let error = ReflectionError::new(error);
     match stage {
@@ -96,14 +105,10 @@ fn unsupported_interface(stage: ShaderStage) -> RenderError {
     }
 }
 
-fn expected_stage(stage: ShaderStage) -> i32 {
+fn expected_stage(stage: ShaderStage) -> spirv::ExecutionModel {
     match stage {
-        ShaderStage::Vertex => {
-            ffi::SpvReflectShaderStageFlagBits_SPV_REFLECT_SHADER_STAGE_VERTEX_BIT
-        }
-        ShaderStage::Fragment => {
-            ffi::SpvReflectShaderStageFlagBits_SPV_REFLECT_SHADER_STAGE_FRAGMENT_BIT
-        }
+        ShaderStage::Vertex => spirv::ExecutionModel::Vertex,
+        ShaderStage::Fragment => spirv::ExecutionModel::Fragment,
     }
 }
 
@@ -114,71 +119,90 @@ fn vulkan_stage(stage: ShaderStage) -> vk::ShaderStageFlags {
     }
 }
 
-fn vertex_format(format: vk::Format) -> Option<(i32, u32)> {
+fn vertex_components(format: vk::Format) -> Option<u32> {
     match format {
-        vk::Format::R32G32B32_SFLOAT => Some((format.as_raw(), 3)),
-        vk::Format::R32G32_SFLOAT => Some((format.as_raw(), 2)),
+        vk::Format::R32G32B32_SFLOAT => Some(3),
+        vk::Format::R32G32_SFLOAT => Some(2),
         _ => None,
     }
 }
 
 fn is_float_vector(variable: &InputVariable, components: u32) -> bool {
-    let expected_flags = ffi::SpvReflectTypeFlagBits_SPV_REFLECT_TYPE_FLAG_FLOAT as u32
-        | ffi::SpvReflectTypeFlagBits_SPV_REFLECT_TYPE_FLAG_VECTOR as u32;
-    variable.numeric.scalar_width == 32
-        && variable.numeric.signedness == 0
+    variable.numeric.kind == NumericKind::Vector
+        && variable.numeric.scalar == Some(SampledScalar::Float(32))
         && variable.numeric.vector_components == components
-        && variable.array_dims_count == 0
-        && variable.member_count == 0
-        && variable.type_flags == Some(expected_flags)
+        && !variable.is_array
+        && !variable.has_members
 }
 
 fn is_float_mat4(member: &BlockMember) -> bool {
-    let expected_flags = ffi::SpvReflectTypeFlagBits_SPV_REFLECT_TYPE_FLAG_FLOAT as u32
-        | ffi::SpvReflectTypeFlagBits_SPV_REFLECT_TYPE_FLAG_VECTOR as u32
-        | ffi::SpvReflectTypeFlagBits_SPV_REFLECT_TYPE_FLAG_MATRIX as u32;
-    let column_major = ffi::SpvReflectDecorationFlagBits_SPV_REFLECT_DECORATION_COLUMN_MAJOR as u32;
-    let row_major = ffi::SpvReflectDecorationFlagBits_SPV_REFLECT_DECORATION_ROW_MAJOR as u32;
-    member.numeric.scalar_width == 32
-        && member.numeric.signedness == 0
+    member.numeric.kind == NumericKind::Matrix
+        && member.numeric.scalar == Some(SampledScalar::Float(32))
         && member.numeric.vector_components == 4
         && member.numeric.matrix_columns == 4
         && member.numeric.matrix_rows == 4
-        && member.numeric.matrix_stride as usize == size_of::<[f32; 4]>()
-        && member.array_dims_count == 0
-        && member.member_count == 0
-        && member.type_flags == Some(expected_flags)
-        && (member.decoration_flags & (column_major | row_major)) == column_major
+        && member
+            .matrix_stride
+            .is_some_and(|stride| usize::try_from(stride).ok() == Some(size_of::<[f32; 4]>()))
+        && !member.is_array
+        && !member.has_members
+        && member.column_major
+        && !member.row_major
 }
 
-fn is_canonical_uniform_block(block: &Block) -> bool {
-    let expected_offsets = [
-        offset_of!(UniformBufferObject, model),
-        offset_of!(UniformBufferObject, view),
-        offset_of!(UniformBufferObject, proj),
-    ];
-    block.size as usize == size_of::<UniformBufferObject>()
-        && block.padded_size as usize == size_of::<UniformBufferObject>()
+fn has_usize_value(value: Option<u32>, expected: usize) -> bool {
+    value.and_then(|value| usize::try_from(value).ok()) == Some(expected)
+}
+
+fn is_canonical_mat4_block(
+    block: &Block,
+    expected_offsets: &[usize],
+    expected_size: usize,
+) -> bool {
+    has_usize_value(block.size, expected_size)
+        && has_usize_value(block.padded_size, expected_size)
         && block.members.len() == expected_offsets.len()
         && block
             .members
             .iter()
-            .zip(expected_offsets)
+            .zip(expected_offsets.iter().copied())
             .all(|(member, expected_offset)| {
-                member.offset as usize == expected_offset
-                    && member.size as usize == size_of::<Mat4>()
-                    && member.padded_size as usize == size_of::<Mat4>()
+                has_usize_value(member.offset, expected_offset)
+                    && has_usize_value(member.size, size_of::<Mat4>())
+                    && has_usize_value(member.padded_size, size_of::<Mat4>())
                     && is_float_mat4(member)
             })
 }
 
+fn is_canonical_camera_block(block: &Block) -> bool {
+    is_canonical_mat4_block(
+        block,
+        &[
+            offset_of!(CameraUniform, view),
+            offset_of!(CameraUniform, proj),
+        ],
+        size_of::<CameraUniform>(),
+    )
+}
+
+fn is_canonical_model_push_constant_block(block: &Block) -> bool {
+    is_canonical_mat4_block(
+        block,
+        &[offset_of!(ModelPushConstants, model)],
+        size_of::<ModelPushConstants>(),
+    )
+}
+
 fn is_canonical_sampled_image(image: &ImageTraits) -> bool {
-    image.dim == ffi::SpvDim__SpvDim2D
-        && image.depth == 0
+    // Zero declares a non-depth image and 2 gives no indication; DXC commonly
+    // emits 2 for colour textures. Depth 1 and reserved values are rejected.
+    image.dim == spirv::Dim::Dim2D
+        && matches!(image.depth, 0 | 2)
         && image.arrayed == 0
         && image.ms == 0
         && image.sampled == 1
-        && image.image_format == ffi::SpvImageFormat__SpvImageFormatUnknown
+        && image.image_format == spirv::ImageFormat::Unknown
+        && image.sampled_scalar == Some(SampledScalar::Float(32))
 }
 
 fn validate_vertex_inputs(
@@ -195,11 +219,7 @@ fn validate_vertex_input_list(
     expected: &[vk::VertexInputAttributeDescription],
 ) -> Result<()> {
     let mut expected = expected.to_vec();
-    inputs.retain(|input| {
-        (input.decoration_flags
-            & ffi::SpvReflectDecorationFlagBits_SPV_REFLECT_DECORATION_BUILT_IN as u32)
-            == 0
-    });
+    inputs.retain(|input| !input.built_in);
     inputs.sort_by_key(|input| input.location);
 
     expected.sort_by_key(|attribute| attribute.location);
@@ -208,13 +228,12 @@ fn validate_vertex_input_list(
     }
 
     for (input, attribute) in inputs.iter().zip(&expected) {
-        let Some((format, components)) = vertex_format(attribute.format) else {
+        let Some(components) = vertex_components(attribute.format) else {
             return Err(unsupported_interface(ShaderStage::Vertex));
         };
-        if input.location == u32::MAX
-            || input.location != attribute.location
-            || input.storage_class != ffi::SpvStorageClass__SpvStorageClassInput
-            || input.format != format
+        if input.location != Some(attribute.location)
+            || input.component.is_some_and(|component| component != 0)
+            || input.storage_class != spirv::StorageClass::Input
             || !is_float_vector(input, components)
         {
             return Err(unsupported_interface(ShaderStage::Vertex));
@@ -225,11 +244,12 @@ fn validate_vertex_input_list(
 
 fn validate_descriptor_bindings(
     module: &ReflectionModule,
-    entry_point: &CStr,
     stage: ShaderStage,
     layout: &ShaderLayout,
 ) -> Result<()> {
-    let mut actual = module.descriptor_bindings(entry_point, stage)?;
+    // Check every declaration, not just the entry point's static uses. Expected
+    // bindings may be unused; unexpected bindings are rejected even when unused.
+    let mut actual = module.descriptor_bindings(stage)?;
     actual.sort_by_key(|binding| (binding.set, binding.binding));
 
     let stage_flags = vulkan_stage(stage);
@@ -247,22 +267,57 @@ fn validate_descriptor_bindings(
         if actual.set != DESCRIPTOR_SET
             || actual.binding != expected.binding
             || actual.count != expected.descriptor_count
-            || actual.array_dims_count != 0
-            || actual.descriptor_type != expected.descriptor_type.as_raw()
+            || actual.is_array
+            || actual.descriptor_type != Some(expected.descriptor_type)
         {
             return Err(unsupported_interface(stage));
         }
 
         let valid_resource = match (layout.interface, expected.descriptor_type) {
             (ShaderInterface::TexturedMaterial, vk::DescriptorType::UNIFORM_BUFFER) => {
-                is_canonical_uniform_block(&actual.block)
+                actual.block.as_ref().is_some_and(is_canonical_camera_block)
             }
             (ShaderInterface::TexturedMaterial, vk::DescriptorType::COMBINED_IMAGE_SAMPLER) => {
-                is_canonical_sampled_image(&actual.image)
+                actual
+                    .image
+                    .as_ref()
+                    .is_some_and(is_canonical_sampled_image)
             }
             _ => false,
         };
         if !valid_resource {
+            return Err(unsupported_interface(stage));
+        }
+    }
+    Ok(())
+}
+
+fn validate_push_constants(
+    module: &ReflectionModule,
+    stage: ShaderStage,
+    layout: &ShaderLayout,
+) -> Result<()> {
+    let actual = module.push_constant_blocks(stage)?;
+    let stage_flags = vulkan_stage(stage);
+    let mut expected: Vec<_> = layout
+        .push_constant_ranges
+        .iter()
+        .filter(|range| range.stage_flags.contains(stage_flags))
+        .collect();
+    expected.sort_by_key(|range| range.offset);
+    if actual.len() != expected.len() {
+        return Err(unsupported_interface(stage));
+    }
+
+    for (block, range) in actual.iter().zip(expected) {
+        let valid = match layout.interface {
+            ShaderInterface::TexturedMaterial => {
+                range.offset == 0
+                    && has_usize_value(Some(range.size), size_of::<ModelPushConstants>())
+                    && is_canonical_model_push_constant_block(block)
+            }
+        };
+        if !valid {
             return Err(unsupported_interface(stage));
         }
     }
@@ -290,13 +345,13 @@ pub(crate) fn validate_shader(
             },
         });
     }
-    if entries.len() != 1 || entries[0].shader_stage != expected_stage(stage) {
+    if entries.len() != 1 || entries[0].execution_model != expected_stage(stage) {
         return Err(unsupported_interface(stage));
     }
-
+    validate_push_constants(module, stage, layout)?;
     if stage == ShaderStage::Vertex {
         validate_vertex_inputs(module, entry_point.as_c_str(), layout)?;
     }
-    validate_descriptor_bindings(module, entry_point.as_c_str(), stage, layout)?;
+    validate_descriptor_bindings(module, stage, layout)?;
     Ok(entry_point)
 }

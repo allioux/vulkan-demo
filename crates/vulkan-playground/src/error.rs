@@ -34,7 +34,7 @@ impl fmt::Display for VulkanError {
 
 impl StdError for VulkanError {}
 
-/// A shader-reflection failure returned as a static message by `spirv-reflect`.
+/// A shader-reflection failure reported with a static message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReflectionError(&'static str);
 
@@ -121,6 +121,8 @@ pub enum RenderError {
 
     #[error("Cannot initialize Vulkan with a zero-sized window")]
     ZeroWindowExtent,
+    #[error("Failed to enumerate the Vulkan instance version: {0}")]
+    EnumerateInstanceVersion(#[source] VulkanError),
     #[error("Failed to enumerate Vulkan instance layers: {0}")]
     EnumerateInstanceLayerProperties(#[source] VulkanError),
     #[error("Failed to get the window display handle: {0}")]

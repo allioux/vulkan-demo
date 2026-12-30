@@ -3,6 +3,7 @@ use std::sync::Arc;
 use ash::khr::portability_enumeration;
 use ash::vk::TaggedStructure;
 use ash::{Entry, VkResult, ext::debug_utils, vk};
+use nalgebra_glm::Mat4;
 use winit::dpi::PhysicalSize;
 use winit::{raw_window_handle::HasDisplayHandle, window::Window};
 
@@ -10,6 +11,7 @@ pub use commands::SingleTimeCommandBuffer;
 pub(crate) use commands::wait_allows_cleanup;
 pub use device_data::DeviceData;
 pub use image::{Image, ImageDescriptor, ImageView};
+pub use info::{DeviceInfo, InstanceInfo, VulkanVersion};
 pub use surface_data::SurfaceData;
 pub use swapchain_data::SwapchainData;
 pub use texture::{Texture, TextureData, upload_textures};
@@ -23,6 +25,7 @@ mod capabilities;
 mod commands;
 mod device_data;
 mod image;
+mod info;
 pub(crate) mod objects;
 mod surface_data;
 mod swapchain_data;
@@ -32,10 +35,20 @@ mod texture;
 pub(crate) struct DrawCommand {
     pub(crate) pipeline: vk::Pipeline,
     pub(crate) pipeline_layout: vk::PipelineLayout,
+    pub(crate) model: Mat4,
     pub(crate) vertex_buffer: vk::Buffer,
     pub(crate) index_buffer: vk::Buffer,
     pub(crate) index_count: u32,
     pub(crate) descriptor_set: vk::DescriptorSet,
+}
+
+fn mat4_bytes(matrix: &Mat4) -> &[u8] {
+    let values = matrix.as_slice();
+    // SAFETY: Mat4 exposes 16 contiguous, initialized f32 values in column-major
+    // order. Reading their representation as bytes is valid for exactly this length.
+    unsafe {
+        std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+    }
 }
 
 pub struct PipelineDescriptor<'a> {
@@ -137,6 +150,7 @@ fn invalidate_with_wait(wait_result: VkResult<()>, cleanup: impl FnOnce()) -> Vk
 
 pub struct Base {
     pub instance: Arc<Instance>,
+    pub instance_info: InstanceInfo,
     pub surface_data: Arc<SurfaceData>,
     pub device_data: DeviceData,
     pub present_queue: vk::Queue,
@@ -154,6 +168,10 @@ impl Base {
         unsafe {
             let entry = Entry::linked();
             let app_info = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_4);
+            let instance_version = entry
+                .try_enumerate_instance_version()
+                .map_vk(RenderError::EnumerateInstanceVersion)?
+                .unwrap_or(vk::API_VERSION_1_0);
 
             let validation_layer_available = cfg!(debug_assertions)
                 && capabilities::has_layer(
@@ -200,6 +218,12 @@ impl Base {
                 vk::InstanceCreateFlags::default()
             };
 
+            let instance_info = InstanceInfo::new(
+                instance_version,
+                app_info.api_version,
+                &extension_names,
+                &layers_names_raw,
+            );
             let create_info = vk::InstanceCreateInfo::default()
                 .application_info(&app_info)
                 .enabled_layer_names(&layers_names_raw)
@@ -232,6 +256,7 @@ impl Base {
 
             Ok(Base {
                 instance,
+                instance_info,
                 surface_data,
                 device_data,
                 present_queue,
@@ -428,6 +453,13 @@ impl Base {
                     0,
                     &[draw.descriptor_set],
                     &[],
+                );
+                device.cmd_push_constants(
+                    command_buffer,
+                    draw.pipeline_layout,
+                    vk::ShaderStageFlags::VERTEX,
+                    0,
+                    mat4_bytes(&draw.model),
                 );
                 device.cmd_draw_indexed(command_buffer, draw.index_count, 1, 0, 0, 0);
             }
@@ -843,8 +875,9 @@ mod tests {
     use std::cell::Cell;
 
     use ash::vk;
+    use nalgebra_glm::Mat4;
 
-    use super::invalidate_with_wait;
+    use super::{invalidate_with_wait, mat4_bytes};
 
     #[test]
     fn invalidation_cleanup_requires_cleanup_safe_wait() {
@@ -869,6 +902,20 @@ mod tests {
 
             assert_eq!(result, wait_result);
             assert_eq!(cleanup_calls.get(), 0);
+        }
+    }
+
+    #[test]
+    fn model_push_constants_preserve_non_identity_column_major_bytes() {
+        let matrix = Mat4::from_fn(|row, column| (1 + row + 4 * column) as f32);
+        let bytes = mat4_bytes(&matrix);
+        assert_eq!(bytes.len(), 64);
+        for (index, value) in matrix.iter().enumerate() {
+            assert_eq!(
+                &bytes[index * 4..][..4],
+                value.to_ne_bytes().as_slice(),
+                "matrix element {index} changed byte order"
+            );
         }
     }
 }
