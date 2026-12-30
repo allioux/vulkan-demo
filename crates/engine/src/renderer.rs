@@ -11,6 +11,7 @@ use crate::scene::{
     Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, Scene,
     ShaderInterface, ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
 };
+use crate::validation::ValidationLog;
 
 pub(crate) mod frame;
 pub(crate) mod resources;
@@ -21,7 +22,6 @@ pub use crate::backend::{DeviceInfo, InstanceInfo, VulkanVersion};
 pub use frame::FrameStatus;
 use frame::{
     FrameState, PresentAction, complete_recreation, is_fatal_recreation_error, present_action,
-    recreation_outcome,
 };
 use resources::{
     create_command_resources, create_frame_synchronization, create_render_finished_semaphores,
@@ -108,6 +108,11 @@ impl Renderer {
         config: RendererConfig,
     ) -> std::result::Result<Self, RenderError> {
         Self::initialize(window, config)
+    }
+
+    /// Returns a shared log containing error-severity Vulkan debug messages.
+    pub fn validation_log(&self) -> ValidationLog {
+        self.base.instance.validation_log()
     }
 
     /// Returns information about the Vulkan instance and its enabled layers and extensions.
@@ -212,6 +217,7 @@ impl Renderer {
         id: ObjectId,
         transform: Transform,
     ) -> std::result::Result<(), RenderError> {
+        self.frame.ensure_usable()?;
         self.scene.set_object_transform(id, transform)
     }
 
@@ -270,13 +276,20 @@ impl Renderer {
     }
 
     pub fn render(&mut self, camera: &Camera) -> std::result::Result<FrameStatus, RenderError> {
-        self.render_frame(camera)
+        let result = self.render_frame(camera);
+        self.frame.finish_operation(result)
     }
 
     fn render_frame(&mut self, camera: &Camera) -> Result<FrameStatus> {
-        let Some(prepared) = self.prepare_frame(camera)? else {
+        self.frame.ensure_usable()?;
+        if let Some(error) = self.frame.retry_pending_error() {
+            return Err(error);
+        }
+        if self.frame.is_suspended() {
+            self.reclaim_if_possible()?;
             return Ok(FrameStatus::Suspended);
-        };
+        }
+        let prepared = self.prepare_frame(camera)?;
         let (image_index, acquire_suboptimal) = match self.acquire_frame(prepared.frame_index)? {
             AcquiredFrame::Image {
                 image_index,
@@ -289,21 +302,15 @@ impl Renderer {
         self.submit_and_present(&prepared, image_index, acquire_suboptimal)
     }
 
-    fn prepare_frame(&mut self, camera: &Camera) -> Result<Option<PreparedFrame>> {
-        self.frame.ensure_usable()?;
-        let Some(frame_index) = self.frame.frame_index() else {
-            self.reclaim_if_possible()?;
-            return Ok(None);
-        };
-
+    fn prepare_frame(&self, camera: &Camera) -> Result<PreparedFrame> {
         let extent = self.base.device_data.surface_extent;
         let camera_uniform = self
             .scene
             .camera_uniform(camera, extent.width as f32 / extent.height as f32)?;
-        Ok(Some(PreparedFrame {
-            frame_index,
+        Ok(PreparedFrame {
+            frame_index: self.frame.current_frame as usize,
             camera_uniform,
-        }))
+        })
     }
 
     fn acquire_frame(&mut self, frame_index: usize) -> Result<AcquiredFrame> {
@@ -345,7 +352,7 @@ impl Renderer {
                         suboptimal,
                     })
                 }
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => self
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self
                     .recreate_swapchain(self.frame.window_size)
                     .map(AcquiredFrame::Status),
                 Err(err) => Err(RenderError::AcquireNextImage(VulkanError::new(err))),
@@ -428,9 +435,8 @@ impl Renderer {
     }
 
     fn recreate_swapchain(&mut self, window_size: PhysicalSize<u32>) -> Result<FrameStatus> {
-        let result = recreation_outcome(self.try_recreate_swapchain(window_size));
-        self.frame.finish_recreation(&result);
-        result
+        let result = self.try_recreate_swapchain(window_size);
+        self.frame.finish_recreation(result)
     }
 
     fn try_recreate_swapchain(&mut self, window_size: PhysicalSize<u32>) -> Result<FrameStatus> {
@@ -465,10 +471,15 @@ impl Renderer {
         &mut self,
         window_size: PhysicalSize<u32>,
     ) -> std::result::Result<FrameStatus, RenderError> {
+        let result = self.resize_inner(window_size);
+        self.frame.finish_operation(result)
+    }
+
+    fn resize_inner(&mut self, window_size: PhysicalSize<u32>) -> Result<FrameStatus> {
         self.frame.ensure_usable()?;
         self.frame.window_size = window_size;
         if window_size.width == 0 || window_size.height == 0 {
-            self.frame.is_suspended = true;
+            self.frame.suspend();
             self.reclaim_if_possible()?;
             return Ok(FrameStatus::Suspended);
         }

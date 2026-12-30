@@ -1,9 +1,12 @@
 mod demo;
+mod retry;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use demo::{Demo, DemoAssets, create_object_descs, run_destruction_cycle};
 use eyre::{Report, Result, WrapErr};
+use retry::RetryState;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{KeyEvent, WindowEvent};
@@ -40,6 +43,8 @@ struct Application {
     failure: Option<Report>,
     run_self_test: bool,
     self_test_completed: bool,
+    retry: RetryState,
+    suspended: bool,
 }
 
 impl Application {
@@ -51,6 +56,8 @@ impl Application {
             failure: None,
             run_self_test,
             self_test_completed: false,
+            retry: RetryState::default(),
+            suspended: false,
         }
     }
 
@@ -66,11 +73,36 @@ impl Application {
     }
 
     fn handle_error(&mut self, event_loop: &ActiveEventLoop, context: &str, error: RenderError) {
-        if matches!(&error, RenderError::RecreatePending(_)) {
+        if error.is_retry_pending()
+            && let Some(deadline) = self.retry.schedule(Instant::now())
+        {
             eprintln!("{context}: {error}");
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
             return;
         }
         self.fail(event_loop, context, error);
+    }
+
+    fn handle_status(&mut self, event_loop: &ActiveEventLoop, status: FrameStatus) {
+        match status {
+            FrameStatus::Presented | FrameStatus::Recreated => {
+                self.suspended = false;
+                self.retry.clear();
+                event_loop.set_control_flow(ControlFlow::Poll);
+            }
+            FrameStatus::Suspended => {
+                self.suspended = true;
+                self.retry.clear();
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+        }
+    }
+
+    fn check_validation(&self) -> std::result::Result<(), RenderError> {
+        match self.renderer.as_ref() {
+            Some(renderer) => renderer.validation_log().check(),
+            None => Ok(()),
+        }
     }
 
     fn initialize(&mut self, event_loop: &ActiveEventLoop) {
@@ -143,6 +175,9 @@ impl Application {
             let mut demo = Demo::new(&mut renderer, objects)?;
             if run_self_test {
                 run_destruction_cycle(&mut renderer, &mut demo, frames_in_flight)?;
+            }
+            renderer.validation_log().check()?;
+            if run_self_test {
                 println!("Vulkan destruction self-test passed");
             }
             Ok((renderer, demo))
@@ -175,9 +210,13 @@ impl Application {
             return;
         }
 
-        let result = self.render_demo();
-        if let Err(error) = result {
-            self.handle_error(event_loop, "Failed to draw frame", error);
+        let result = self.render_demo().and_then(|status| {
+            self.check_validation()?;
+            Ok(status)
+        });
+        match result {
+            Ok(status) => self.handle_status(event_loop, status),
+            Err(error) => self.handle_error(event_loop, "Failed to draw frame", error),
         }
     }
 
@@ -195,6 +234,8 @@ impl Application {
         if self.renderer.is_none() {
             self.initialize(event_loop);
             if self.renderer.is_some() {
+                self.retry.clear();
+                self.suspended = false;
                 self.request_redraw();
                 return;
             }
@@ -204,9 +245,18 @@ impl Application {
             Some(renderer) => renderer.resize(size),
             None => Ok(FrameStatus::Suspended),
         };
+        let result = result.and_then(|status| {
+            self.check_validation()?;
+            Ok(status)
+        });
         match result {
-            Ok(FrameStatus::Recreated) => self.request_redraw(),
-            Ok(_) => {}
+            Ok(status) => {
+                let redraw = matches!(status, FrameStatus::Presented | FrameStatus::Recreated);
+                self.handle_status(event_loop, status);
+                if redraw {
+                    self.request_redraw();
+                }
+            }
             Err(error) => self.handle_error(event_loop, "Failed to resize", error),
         }
     }
@@ -260,8 +310,31 @@ impl ApplicationHandler for Application {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if self.failure.is_none() {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.failure.is_some() {
+            return;
+        }
+
+        if let Some(deadline) = self.retry.deadline() {
+            let now = Instant::now();
+            if now < deadline {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            } else {
+                let size = self.window.as_ref().map(|window| window.inner_size());
+                if let Some(size) = size {
+                    self.retry.clear_deadline();
+                    self.resize(event_loop, size);
+                } else {
+                    self.retry.clear();
+                }
+            }
+            return;
+        }
+
+        if self.suspended {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        } else {
+            event_loop.set_control_flow(ControlFlow::Poll);
             self.request_redraw();
         }
     }
@@ -273,15 +346,19 @@ fn main() -> Result<()> {
         .any(|argument| argument == "--self-test");
     let mut app = Application::new(run_self_test);
     let event_loop = EventLoop::new().wrap_err("Failed to create event loop")?;
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
     event_loop.run_app(&mut app).wrap_err("Event loop failed")?;
 
     let run_self_test = app.run_self_test;
     let self_test_completed = app.self_test_completed;
+    let validation_log = app.renderer.as_ref().map(Renderer::validation_log);
     let failure = app.failure.take();
     drop(app);
     if let Some(error) = failure {
         return Err(error);
+    }
+    if let Some(log) = validation_log {
+        log.check().wrap_err("Vulkan validation failed")?;
     }
     ensure_self_test_completed(run_self_test, self_test_completed)?;
     if run_self_test {

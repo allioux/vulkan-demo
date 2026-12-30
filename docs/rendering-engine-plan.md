@@ -802,7 +802,7 @@ replacement path. These are accepted design decisions, not pending redesigns.
 ### Phase 5 — Add the optional runtime and production polish
 
 **Status: deferred; superseded by the
-[game-driven FPS roadmap](game-driven-roadmap.md).**
+[rendering-engine-first roadmap](rendering-engine-roadmap.md).**
 
 Tasks:
 
@@ -866,8 +866,9 @@ remains later work.
 
 The initial engine roadmap is closed. Optional Phase 5 ideas were not
 implemented and are superseded by the
-[game-driven FPS roadmap](game-driven-roadmap.md). New engine work is pulled by
-playable game milestones and reviewed as independent patches. The completed
+[rendering-engine-first roadmap](rendering-engine-roadmap.md). New engine work
+is pulled by
+viewer milestones and reviewed as independent patches. The completed
 Phase 4 vertical slice adds a flat CPU `Scene`/`NodeId`, ordered scene-to-GPU
 synchronization, explicit private frame phases, and a named forward pass. The
 demo updates CPU scene nodes, while the self-test covers direct-object and

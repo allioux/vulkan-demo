@@ -33,11 +33,17 @@ pub(crate) fn present_action(
                 Ok(PresentAction::Presented)
             }
         }
-        Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-            Ok(PresentAction::Recreate)
-        }
+        Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(PresentAction::Recreate),
         Err(error) => Err(error),
     }
+}
+
+#[derive(Debug)]
+enum Lifecycle {
+    Running,
+    Suspended,
+    RetryPending(RenderError),
+    Failed,
 }
 
 /// CPU-side frame state shared by renderer implementations.
@@ -45,7 +51,7 @@ pub(crate) fn present_action(
 pub(crate) struct FrameState {
     pub current_frame: u32,
     pub in_flight_frames: u32,
-    pub is_suspended: bool,
+    lifecycle: Lifecycle,
     // True from image acquisition until presentation; stays true if a step in between fails.
     frame_incomplete: bool,
     pub window_size: PhysicalSize<u32>,
@@ -56,26 +62,51 @@ impl FrameState {
         Self {
             current_frame: 0,
             in_flight_frames,
-            is_suspended: false,
+            lifecycle: Lifecycle::Running,
             frame_incomplete: false,
             window_size,
         }
     }
 
+    #[cfg(test)]
     pub fn frame_index(&self) -> Option<usize> {
-        (!self.is_suspended).then_some(self.current_frame as usize)
+        matches!(self.lifecycle, Lifecycle::Running).then_some(self.current_frame as usize)
     }
 
-    /// Rejects further use after a frame failed between acquisition and presentation.
-    ///
-    /// Such a frame can leave its semaphore signaled and its image acquired, so neither
-    /// drawing again nor recreating the swapchain is safe.
+    pub fn is_suspended(&self) -> bool {
+        matches!(self.lifecycle, Lifecycle::Suspended)
+    }
+
+    #[cfg(test)]
+    pub fn retry_pending(&self) -> bool {
+        matches!(self.lifecycle, Lifecycle::RetryPending(_))
+    }
+
+    pub fn retry_pending_error(&self) -> Option<RenderError> {
+        match &self.lifecycle {
+            Lifecycle::RetryPending(error) => {
+                Some(RenderError::RecreatePending(Box::new(error.clone())))
+            }
+            _ => None,
+        }
+    }
+
+    /// CPU-side work remains available while suspended or waiting for a retry.
     pub fn ensure_usable(&self) -> Result<()> {
-        if self.frame_incomplete {
+        if matches!(self.lifecycle, Lifecycle::Failed) || self.frame_incomplete {
             Err(RenderError::RendererFailed)
         } else {
             Ok(())
         }
+    }
+
+    pub fn finish_operation<T>(&mut self, result: Result<T>) -> Result<T> {
+        if let Err(error) = &result
+            && (self.frame_incomplete || error.is_fatal_recreation())
+        {
+            self.fail();
+        }
+        result
     }
 
     pub fn begin_frame(&mut self) {
@@ -91,14 +122,49 @@ impl FrameState {
         self.advance();
     }
 
-    pub fn advance(&mut self) {
+    fn advance(&mut self) {
         self.current_frame = (self.current_frame + 1) % self.in_flight_frames;
     }
 
-    pub fn finish_recreation(&mut self, result: &Result<FrameStatus>) {
-        // Every result other than a successful recreation leaves rendering suspended.
-        // This includes retryable and fatal errors, matching the previous state machine.
-        self.is_suspended = !matches!(result, Ok(FrameStatus::Recreated));
+    pub fn suspend(&mut self) {
+        self.lifecycle = Lifecycle::Suspended;
+    }
+
+    pub fn fail(&mut self) {
+        self.lifecycle = Lifecycle::Failed;
+    }
+
+    pub fn finish_recreation(&mut self, result: Result<FrameStatus>) -> Result<FrameStatus> {
+        if matches!(self.lifecycle, Lifecycle::Failed) {
+            return Err(RenderError::RendererFailed);
+        }
+        if self.frame_incomplete {
+            self.fail();
+            return match result {
+                Ok(_) => Err(RenderError::RendererFailed),
+                Err(error) => Err(error),
+            };
+        }
+
+        match result {
+            Ok(FrameStatus::Recreated) => {
+                self.lifecycle = Lifecycle::Running;
+                Ok(FrameStatus::Recreated)
+            }
+            Ok(FrameStatus::Suspended) => {
+                self.suspend();
+                Ok(FrameStatus::Suspended)
+            }
+            Ok(status) => Ok(status),
+            Err(error) if error.is_fatal_recreation() => {
+                self.fail();
+                Err(error)
+            }
+            Err(error) => {
+                self.lifecycle = Lifecycle::RetryPending(error.clone());
+                Err(RenderError::RecreatePending(Box::new(error)))
+            }
+        }
     }
 }
 
@@ -137,26 +203,22 @@ pub(crate) fn create_handles<T, L: Extend<T>, E>(
     Ok(handles)
 }
 
-pub(crate) fn recreation_outcome(result: Result<FrameStatus>) -> Result<FrameStatus> {
-    match result {
-        Ok(status) => Ok(status),
-        Err(error) if is_fatal_recreation_error(&error) => Err(error),
-        Err(error) => Err(RenderError::RecreatePending(Box::new(error))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use ash::vk;
+    use winit::dpi::PhysicalSize;
 
     use super::{
         FrameState, FrameStatus, PresentAction, complete_recreation, create_handles,
-        is_fatal_recreation_error, present_action, recreation_outcome,
+        is_fatal_recreation_error, present_action,
     };
     use crate::error::{RenderError, Result, VulkanError};
-    use winit::dpi::PhysicalSize;
+
+    fn frame() -> FrameState {
+        FrameState::new(PhysicalSize::new(800, 600), 2)
+    }
 
     fn vulkan_error(result: vk::Result) -> RenderError {
         RenderError::RecreateDeviceWaitIdle(VulkanError::new(result))
@@ -171,6 +233,10 @@ mod tests {
 
     fn expect_vk_error(error: &RenderError, expected: vk::Result) {
         assert_eq!(error.vulkan_result(), Some(expected));
+    }
+
+    fn expect_renderer_failed(error: &RenderError) {
+        assert!(matches!(error, RenderError::RendererFailed));
     }
 
     fn expect_fatal_errors(
@@ -322,45 +388,6 @@ mod tests {
     }
 
     #[test]
-    fn recreation_outcome_maps_success_and_suspension() {
-        for (input, expected_suspended) in [
-            (FrameStatus::Recreated, false),
-            (FrameStatus::Suspended, true),
-        ] {
-            let result = recreation_outcome(Ok(input));
-            assert!(matches!(&result, Ok(status) if *status == input));
-
-            let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
-            frame.finish_recreation(&result);
-            assert_eq!(frame.is_suspended, expected_suspended);
-        }
-    }
-
-    #[test]
-    fn completed_frame_keeps_the_renderer_usable() {
-        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
-        assert!(frame.ensure_usable().is_ok());
-
-        frame.begin_frame();
-        frame.complete_frame();
-        assert!(frame.ensure_usable().is_ok());
-    }
-
-    #[test]
-    fn presented_frame_completion_clears_poison_and_advances() {
-        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
-        frame.begin_frame();
-        frame.complete_presented();
-        assert!(frame.ensure_usable().is_ok());
-        assert_eq!(frame.current_frame, 1);
-
-        frame.begin_frame();
-        frame.complete_presented();
-        assert!(frame.ensure_usable().is_ok());
-        assert_eq!(frame.current_frame, 0);
-    }
-
-    #[test]
     fn present_action_preserves_present_recreate_and_error_policy() {
         assert_eq!(
             present_action(false, Ok(false)),
@@ -373,75 +400,166 @@ mod tests {
             Ok(PresentAction::Recreate)
         );
         assert_eq!(
-            present_action(false, Err(vk::Result::SUBOPTIMAL_KHR)),
-            Ok(PresentAction::Recreate)
-        );
-        assert_eq!(
             present_action(false, Err(vk::Result::ERROR_UNKNOWN)),
             Err(vk::Result::ERROR_UNKNOWN)
         );
     }
 
     #[test]
-    fn pre_acquisition_recreation_failure_does_not_poison() {
-        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
-        let result = Err(vulkan_error(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
-        frame.finish_recreation(&result);
-
-        assert!(frame.is_suspended);
+    fn completed_frame_keeps_the_renderer_usable() {
+        let mut frame = frame();
         assert!(frame.ensure_usable().is_ok());
-        assert_eq!(frame.current_frame, 0);
-    }
 
-    #[test]
-    fn successful_recreation_completes_without_advancing() {
-        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
         frame.begin_frame();
         frame.complete_frame();
-        frame.finish_recreation(&Ok(FrameStatus::Recreated));
+        assert!(frame.ensure_usable().is_ok());
+    }
 
-        assert!(!frame.is_suspended);
+    #[test]
+    fn presented_frame_completion_clears_poison_and_advances() {
+        let mut frame = frame();
+        frame.begin_frame();
+        frame.complete_presented();
+        assert!(frame.ensure_usable().is_ok());
+        assert_eq!(frame.current_frame, 1);
+
+        frame.begin_frame();
+        frame.complete_presented();
         assert!(frame.ensure_usable().is_ok());
         assert_eq!(frame.current_frame, 0);
     }
 
     #[test]
-    fn failed_frame_stays_failed_after_recreation() {
-        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
-        frame.begin_frame();
-        frame.finish_recreation(&Ok(FrameStatus::Recreated));
+    fn zero_extent_is_suspended_not_retry_pending() {
+        let mut frame = frame();
+        assert_eq!(
+            frame
+                .finish_recreation(Ok(FrameStatus::Suspended))
+                .expect("suspension should succeed"),
+            FrameStatus::Suspended
+        );
 
-        assert!(!frame.is_suspended);
-        assert!(matches!(
-            frame.ensure_usable(),
-            Err(RenderError::RendererFailed)
-        ));
+        assert!(frame.is_suspended());
+        assert!(!frame.retry_pending());
+        assert!(frame.frame_index().is_none());
+        assert!(frame.ensure_usable().is_ok());
+
+        assert_eq!(
+            frame
+                .finish_recreation(Ok(FrameStatus::Recreated))
+                .expect("recreation should succeed"),
+            FrameStatus::Recreated
+        );
+        assert!(!frame.is_suspended());
+        assert_eq!(frame.frame_index(), Some(0));
     }
 
     #[test]
-    fn recreation_outcome_wraps_retryable_errors() {
-        let result = recreation_outcome(Err(vulkan_error(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)));
-        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
-        frame.finish_recreation(&result);
-        assert!(frame.is_suspended);
+    fn retryable_recreation_preserves_source_and_can_recover() {
+        let mut frame = frame();
+        let error = expect_error(
+            frame.finish_recreation(Err(vulkan_error(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY))),
+        );
 
-        let error = expect_error(result);
         let RenderError::RecreatePending(pending) = &error else {
             panic!("expected a retryable recreation error");
         };
         expect_vk_error(pending, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert!(error.is_retry_pending());
+        assert!(frame.retry_pending());
+        assert!(frame.frame_index().is_none());
+        assert!(frame.ensure_usable().is_ok());
+
+        let early_error = frame.retry_pending_error().expect("pending error");
+        expect_vk_error(&early_error, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert_eq!(
+            frame
+                .finish_recreation(Ok(FrameStatus::Recreated))
+                .expect("recreation should succeed"),
+            FrameStatus::Recreated
+        );
+        assert!(!frame.retry_pending());
+        assert_eq!(frame.frame_index(), Some(0));
     }
 
     #[test]
-    fn recreation_outcome_preserves_fatal_errors() {
-        let result = recreation_outcome(Err(vulkan_error(vk::Result::ERROR_DEVICE_LOST)));
-        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
-        frame.finish_recreation(&result);
-        assert!(frame.is_suspended);
+    fn zero_resize_cancels_a_pending_retry() {
+        let mut frame = frame();
+        let _ = expect_error(
+            frame.finish_recreation(Err(vulkan_error(vk::Result::ERROR_OUT_OF_HOST_MEMORY))),
+        );
+        assert!(frame.retry_pending());
 
-        let error = expect_error(result);
-        assert!(!matches!(&error, RenderError::RecreatePending(_)));
+        frame.suspend();
+        assert!(frame.is_suspended());
+        assert!(!frame.retry_pending());
+        assert!(frame.retry_pending_error().is_none());
+        assert_eq!(
+            frame
+                .finish_recreation(Ok(FrameStatus::Recreated))
+                .expect("recreation should succeed"),
+            FrameStatus::Recreated
+        );
+    }
+
+    #[test]
+    fn fatal_latch_is_terminal() {
+        let mut frame = frame();
+        let error =
+            expect_error(frame.finish_recreation(Err(vulkan_error(vk::Result::ERROR_DEVICE_LOST))));
         expect_vk_error(&error, vk::Result::ERROR_DEVICE_LOST);
+
+        for _ in 0..2 {
+            expect_renderer_failed(&expect_error(frame.ensure_usable()));
+        }
+        expect_renderer_failed(&expect_error(
+            frame.finish_recreation(Ok(FrameStatus::Recreated)),
+        ));
+        assert!(!frame.retry_pending());
+    }
+
+    #[test]
+    fn incomplete_frame_cannot_be_cleared_by_recreation() {
+        let mut frame = frame();
+        frame.begin_frame();
+        expect_renderer_failed(&expect_error(
+            frame.finish_recreation(Ok(FrameStatus::Recreated)),
+        ));
+        expect_renderer_failed(&expect_error(frame.ensure_usable()));
+    }
+
+    #[test]
+    fn post_acquire_error_latches_the_renderer() {
+        let mut frame = frame();
+        frame.begin_frame();
+        let error = expect_error(
+            frame.finish_operation::<()>(Err(vulkan_error(vk::Result::ERROR_OUT_OF_HOST_MEMORY))),
+        );
+        expect_vk_error(&error, vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        expect_renderer_failed(&expect_error(frame.ensure_usable()));
+    }
+
+    #[test]
+    fn pre_acquire_nonfatal_operation_error_does_not_poison() {
+        let mut frame = frame();
+        let error = expect_error(
+            frame.finish_operation::<()>(Err(vulkan_error(vk::Result::ERROR_OUT_OF_HOST_MEMORY))),
+        );
+
+        expect_vk_error(&error, vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        assert!(!frame.retry_pending());
+        assert!(frame.ensure_usable().is_ok());
+        assert_eq!(frame.frame_index(), Some(0));
+    }
+
+    #[test]
+    fn fatal_operation_error_latches_outside_recreation() {
+        let mut frame = frame();
+        let error = expect_error(
+            frame.finish_operation::<()>(Err(vulkan_error(vk::Result::ERROR_DEVICE_LOST))),
+        );
+        expect_vk_error(&error, vk::Result::ERROR_DEVICE_LOST);
+        expect_renderer_failed(&expect_error(frame.ensure_usable()));
     }
 
     #[test]

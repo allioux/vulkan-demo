@@ -1,0 +1,273 @@
+# Rendering-engine-first roadmap
+
+**Status: R0 complete; R1 not started**
+
+Build a static map importer and a noclip free-camera viewer before adding game
+logic or collisions. The viewer should become explorable quickly and drive
+rendering-engine development through concrete asset and rendering needs.
+
+This direction supersedes the older game-logic draft. The initial engine
+refactor and its validation history remain in the
+[rendering engine plan](rendering-engine-plan.md).
+
+## 1. Target and non-goals
+
+### Initial viewer
+
+- Load a small static map and explore it with a free camera.
+- Render textured geometry with basic flat or directional lighting.
+- Support WASD, mouse-look, vertical movement, and a speed modifier.
+- Handle focus loss, resize, recreation, and clean shutdown.
+- Load one properly licensed IQM prop after the static map path is stable.
+
+### Deferred
+
+- Game logic, collisions, AI, weapons, and game states.
+- Full skeletal animation and a general animation framework.
+- Level editing, ECS, a general render graph, and multiple backends.
+- An engine-owned application runtime.
+- A shared abstraction over every possible map and model format.
+
+## 2. Fixed decisions
+
+### Camera before importer
+
+Add the free camera to the existing Viking-room scene first. This provides an
+explorable viewer immediately and a tool for debugging imported assets. Extract
+the final map viewer into `crates/viewer` when import work starts; preserve
+`demo` as the small engine smoke test.
+
+### World convention
+
+Use a right-handed, Z-up world measured in metres. This matches the current
+demo and reduces friction with likely Quake assets. Convert glTF's Y-up data on
+import and lock the conversion down with an asymmetric test map.
+
+Keep back-face culling disabled until winding is validated numerically,
+including mirrored nodes. Do not infer winding correctness from a visible image
+alone.
+
+### Ownership
+
+- `engine` owns plain CPU asset descriptions, GPU upload, materials, scene
+  rendering, and reusable rendering services.
+- `viewer` owns the event loop, free camera, map composition, and the first
+  format importers.
+- Parser dependencies do not become renderer dependencies. Promote stable
+  import utilities into `engine` only when a second consumer justifies it.
+- Noclip viewing does not require retained CPU geometry. Retain it for reload,
+  debugging, or a later collision consumer, not speculatively.
+
+### Simplicity
+
+Prefer direct state, ownership, and control flow. Do not add abstractions or
+recovery machinery for hypothetical cases; accept complexity only when the
+feature itself requires it.
+
+### Formats and assets
+
+- Use a restricted glTF 2.0 subset for the first static map.
+- Use IQM for props, characters, and viewmodels, not as the default map format.
+- Treat Quake MAP and BSP as separate optional importers, not interchangeable
+  formats. MAP contains brush planes; BSP contains compiled geometry and
+  lightmaps.
+- Record source, author, license, and modifications for every external asset in
+  an asset manifest. Format and tool licenses do not license the content.
+
+## 3. Milestones
+
+### R0 — Minimal rendering correctness
+
+**Result: complete**
+
+- The shared depth image has a full early/late depth barrier before every
+  depth-using render pass, including its clear.
+- Debug-utils errors are copied into an owned log. The demo checks the log
+  during operation and after teardown; warnings remain nonfatal.
+- Running, suspended, retry-pending, and failed recreation states are
+  distinct. Retry reuses the normal resize path with bounded demo backoff:
+  50 ms initially, doubling to one second, with at most eight attempts.
+- Suspended rendering stops redraw requests. Zero window or surface extents
+  return before the recreation idle wait; a nonzero resize retries.
+
+**Verification:** 149 tests, formatting, strict Clippy, rustdoc, and diff
+checks pass. NVIDIA self-test and normal resize/close runs pass with
+synchronization validation enabled and no captured Vulkan errors. The normal
+run resized from 839x1372 to 739x1372. Focused reviews found no blockers.
+
+**Limits:** the depth hazard was established by inspection, not reproduced.
+Frame-state transitions and backoff are unit-tested; real renderer fault
+injection and demo event-loop retry automation were not performed. Lavapipe
+was not run. Fence, acquisition, recreation, upload, and shutdown waits can
+still block, so automation retains an external timeout. Finite-wait policy and
+native surface reconstruction remain deferred rather than adding speculative
+runtime machinery.
+
+### R1 — Free camera on the existing scene
+
+- Add WASD, relative mouse-look, vertical movement, and a speed modifier to the
+  Viking-room demo.
+- Use pointer capture with a confined-cursor fallback where required.
+- Clamp pitch and frame time, clear pressed keys on focus loss, and release
+  capture appropriately.
+- Choose near and far planes suitable for both the demo and future maps.
+- Unit-test controller math, including pitch limits and large frame deltas.
+
+**Exit criteria:** a user can explore the existing scene immediately, focus
+loss cannot leave movement or look input stuck, and the original self-test
+still passes.
+
+### R2 — Restricted static glTF import
+
+- Extract the final viewer application into `crates/viewer`.
+- Define plain CPU mesh, material, texture, and flattened-instance descriptions.
+- Import triangle lists, positions, texture coordinates, indices, node
+  transforms,
+  and base-color materials. Flatten the node hierarchy into the current flat
+  scene model.
+- Generate indices when absent. Reject non-finite positions, invalid index
+  counts, unsupported required extensions, and unsupported sampler modes with
+  typed errors.
+- Start with one object per glTF primitive because draws currently lack
+  first-index and vertex offsets.
+- Add a small public material change for base-color factors and a white
+  fallback texture rather than overloading vertex colors.
+- Force alpha to 1 for glTF `OPAQUE` materials. Reject `MASK` and `BLEND`
+  initially instead of rendering them incorrectly.
+- Use unlit texturing or derivative-based flat shading until the normal-bearing
+  interface arrives.
+
+**Exit criteria:** the viewer loads and explores a small asymmetric glTF map
+that exposes axis, scale, winding, and UV mistakes. Invalid inputs produce
+actionable errors, and `demo` remains independent of parser dependencies.
+
+### R3 — Rendering essentials and import performance
+
+- Add CPU-generated mipmaps compatible with both existing upload paths.
+- Verify sRGB texture and swapchain handling, including format fallback.
+- Reject unsupported address modes explicitly; add variants only when needed.
+- Measure mesh-upload and scene-construction costs on a real map. Batch upload
+  work and remove quadratic synchronization costs when measurements justify it.
+- Add first-index or vertex offsets only if one-object-per-primitive becomes a
+  demonstrated problem.
+
+**Exit criteria:** tiled textures do not shimmer, a real map loads within a
+recorded baseline, and no avoidable queue-idle stall or quadratic build
+dominates
+loading.
+
+### R4 — Lighting and material variants
+
+- Add a normal-bearing public vertex layout and matching `ShaderInterface`.
+- Implement a simple directional plus ambient lighting model and inspect it on
+  the test map.
+- Choose the final baked-lighting approach before producing content. Lightmaps
+  need a project convention and a second UV set; core glTF does not supply a
+  standard lightmap path.
+- Add opaque, mask, and blended pipeline variants only as content requires them,
+  with explicit depth-write and draw-order rules.
+
+**Exit criteria:** the map has deterministic, visually inspected lighting and
+material behavior without invalid pipeline state or undefined blend ordering.
+
+### R5 — IQM static-model spike
+
+- Import one properly licensed static IQM prop and place it in the map.
+- Validate the header, version, offsets, counts, positions, indices, and
+  material
+  references. Treat malformed input as a typed import error.
+- Test exporter-dependent axes, winding, scale, and UV origin with a known
+  asset.
+- Resolve IQM material names through an explicit project material manifest.
+- Omit tangents initially because the renderer cannot consume them yet.
+- Record limitations involving nodes, transforms, shared vertex arrays, bounds,
+  and second UV sets before considering any broader IQM use.
+
+**Exit criteria:** a static IQM prop renders correctly inside the map, its
+provenance is recorded, and a short decision record states whether IQM remains
+the model format. Skeletal animation is a separate later milestone.
+
+### R6 — Scale and scene rendering
+
+Profile before optimizing. Add only the capabilities justified by the map:
+
+- Mesh batching or instancing.
+- Per-material descriptor sets instead of per-object pools where beneficial.
+- Visibility and frustum culling after winding and bounds are reliable.
+- Scene hierarchy and revision-based dirty tracking.
+- Resource streaming and reload support.
+- Additional passes only for concrete composition needs.
+
+**Exit criteria:** recorded frame-time, loading-time, and memory baselines are
+met during a long viewer session without unbounded resource growth.
+
+### R7 — Optional Quake map compatibility
+
+Choose one format if existing Quake maps become a requirement:
+
+- MAP requires brush geometry construction and external texture resolution.
+- BSP provides compiled geometry and lightmaps but requires a different import
+  path.
+
+Do not force both through a premature shared abstraction. IQM props can remain
+a separate model-import path.
+
+### R8 — Viewer production polish
+
+- Complete the asset provenance manifest and runtime-relative asset packaging.
+- Document clean-build and dependency instructions for consumers.
+- Add viewer settings such as FOV, movement speed, and inverted look where
+  useful.
+- Add screenshot or GPU-readback checks for import and lighting regressions.
+- Add Linux and macOS continuous integration where honest Vulkan environments
+  are available.
+
+**Exit criteria:** a clean documented build loads and explores the map on
+NVIDIA and on macOS/KosmicKrisp when available, with truthful test statuses and
+no Vulkan/VMA diagnostics.
+
+## 4. Engine change policy
+
+Engine edits remain small, independent, reviewable patches with a named viewer
+driver, regression tests, public API documentation where applicable, and
+runtime validation. Game-independent importer experiments may remain in
+`viewer` until their boundary stabilizes.
+
+Do not bundle renderer redesigns into asset-content patches. Do not introduce
+an ECS, render graph, runtime, or universal asset abstraction without a concrete
+requirement.
+
+## 5. Validation at every milestone
+
+- Run formatting, locked all-target checks, strict Clippy, all tests, rustdoc
+  with warnings denied, and diff checks.
+- Keep Markdown lines at or below 80 columns and validate documentation links.
+- Keep `viewer` and `demo` free of direct Vulkan backend imports.
+- Exercise the actual camera and imported map; unit tests and exit code 0 are
+  not substitutes for visual and input verification.
+- Capture screenshots after rendering changes and test resize, focus loss,
+  recreation, and clean close.
+- Use NVIDIA for routine Linux validation under the current constraint and
+  macOS/KosmicKrisp when available. Do not claim unavailable coverage.
+- Give automated runtime tests enforced timeouts and require truthful success
+  markers and exit statuses.
+
+## 6. First implementation patches
+
+1. **Free camera on the existing Viking room.** Add controller math tests and
+   the input/focus behavior listed in R1.
+2. **Restricted glTF import into the viewer.** Use a small asymmetric map and
+   typed import failures to verify axes, scale, winding, UVs, and materials.
+3. **Rendering essentials and import performance.** Add mipmaps and measure
+   upload and scene construction before optimizing them.
+
+Follow with the normal-bearing lighting interface in R4. Keep each patch
+independent and reviewable.
+
+## 7. Initial viewer definition of done
+
+A user can start `viewer`, load a properly licensed static glTF map, and explore
+it with the free camera. Geometry, materials, and coordinate conversion are
+visually and numerically verified. The original `demo` still runs, external
+assets have recorded provenance, and runtime validation produces no unhandled
+errors or diagnostics.

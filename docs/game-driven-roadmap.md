@@ -1,11 +1,11 @@
 # Game-driven FPS roadmap
 
-**Status: draft**
+**Status: superseded.** See the
+[rendering-engine-first roadmap](rendering-engine-roadmap.md).
 
-Build a small, complete FPS in the style of the original Quake, using the game
-to pull reusable capabilities into `engine`. The initial engine refactor remains
-documented in the [rendering engine plan](rendering-engine-plan.md); this
-document supersedes its optional Phase 5 as the direction for new work.
+This document is retained as a historical game-logic draft. Game logic and
+collisions are postponed. The initial engine refactor remains documented in the
+[rendering engine plan](rendering-engine-plan.md).
 
 ## 1. Product target
 

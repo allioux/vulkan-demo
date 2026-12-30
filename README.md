@@ -1,7 +1,7 @@
 # Engine
 
-A Vulkan 1.4 rendering engine in Rust, with a small demo and a game-driven FPS
-project.
+A Vulkan 1.4 rendering engine in Rust, with a small demo and a free-camera map
+viewer project.
 
 ![A rotating viking room.](/images/viking_room.gif)
 

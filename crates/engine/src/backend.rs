@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ash::khr::portability_enumeration;
 use ash::vk::TaggedStructure;
-use ash::{Entry, VkResult, ext::debug_utils, vk};
+use ash::{Entry, VkResult, ext::debug_utils as ash_debug_utils, vk};
 use nalgebra_glm::Mat4;
 use winit::dpi::PhysicalSize;
 use winit::{raw_window_handle::HasDisplayHandle, window::Window};
@@ -16,13 +16,16 @@ pub use surface_data::SurfaceData;
 pub use swapchain_data::SwapchainData;
 pub use texture::{Texture, TextureData, upload_textures};
 
+use self::debug_utils::DebugUtilsMessenger;
 use self::objects::{CommandPool, Instance};
 use crate::backend::buffer::{Buffer, MappedBuffer};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
+use crate::validation::ValidationLog;
 
 pub mod buffer;
 mod capabilities;
 mod commands;
+mod debug_utils;
 mod device_data;
 mod image;
 mod info;
@@ -135,10 +138,38 @@ impl TransitionImageLayoutDesc {
     }
 }
 
+fn depth_attachment_barrier() -> TransitionImageLayoutDesc {
+    let stages = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+        | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
+    let access = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE;
+
+    TransitionImageLayoutDesc {
+        old_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        new_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        src_access_mask: access,
+        dst_access_mask: access,
+        src_stage_mask: stages,
+        dst_stage_mask: stages,
+    }
+}
+
+fn depth_aspect_mask(format: vk::Format) -> vk::ImageAspectFlags {
+    if matches!(
+        format,
+        vk::Format::D32_SFLOAT_S8_UINT | vk::Format::D24_UNORM_S8_UINT
+    ) {
+        vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL
+    } else {
+        vk::ImageAspectFlags::DEPTH
+    }
+}
+
 // Fields drop in declaration order: the view is destroyed before the image.
 struct DepthBufferingData {
     depth_image_view: ImageView,
-    _depth_image: Image, // Held only for its Drop implementation.
+    depth_image: Image,
+    aspect_mask: vk::ImageAspectFlags,
 }
 
 fn invalidate_with_wait(wait_result: VkResult<()>, cleanup: impl FnOnce()) -> VkResult<()> {
@@ -156,6 +187,8 @@ pub struct Base {
     pub present_queue: vk::Queue,
     pub swapchain_data: SwapchainData,
     depth_buffering_data: Option<DepthBufferingData>,
+    // Keep validation active while every other backend field is destroyed.
+    _debug_utils_messenger: Option<DebugUtilsMessenger>,
 }
 
 impl Base {
@@ -199,8 +232,10 @@ impl Base {
             let available_extensions = entry
                 .enumerate_instance_extension_properties(None)
                 .map_vk(RenderError::EnumerateInstanceExtensionProperties)?;
-            if capabilities::has_extension(&available_extensions, debug_utils::NAME) {
-                extension_names.push(debug_utils::NAME.as_ptr());
+            let debug_utils_available =
+                capabilities::has_extension(&available_extensions, ash_debug_utils::NAME);
+            if debug_utils_available {
+                extension_names.push(ash_debug_utils::NAME.as_ptr());
             }
 
             let use_portability_enumeration = cfg!(target_os = "macos")
@@ -224,17 +259,29 @@ impl Base {
                 &extension_names,
                 &layers_names_raw,
             );
-            let create_info = vk::InstanceCreateInfo::default()
+            let validation_log = ValidationLog::default();
+            let mut messenger_info =
+                debug_utils_available.then(|| debug_utils::create_info(&validation_log));
+            let mut create_info = vk::InstanceCreateInfo::default()
                 .application_info(&app_info)
                 .enabled_layer_names(&layers_names_raw)
                 .enabled_extension_names(&extension_names)
                 .flags(flags);
+            if let Some(messenger_info) = messenger_info.as_mut() {
+                create_info = create_info.push(messenger_info);
+            }
 
             let instance = Instance::new(
                 entry
                     .create_instance(&create_info, None)
                     .map_vk(RenderError::CreateInstance)?,
+                validation_log.clone(),
             );
+            let debug_utils_messenger = if debug_utils_available {
+                Some(DebugUtilsMessenger::new(&entry, &instance)?)
+            } else {
+                None
+            };
             let surface_data = SurfaceData::new(&entry, &instance, window)?;
 
             let extent = vk::Extent2D {
@@ -262,6 +309,7 @@ impl Base {
                 present_queue,
                 swapchain_data,
                 depth_buffering_data: None,
+                _debug_utils_messenger: debug_utils_messenger,
             })
         }
     }
@@ -284,11 +332,6 @@ impl Base {
         command_pool: &Arc<CommandPool>,
     ) -> Result<bool> {
         unsafe {
-            self.device_data
-                .device
-                .device_wait_idle()
-                .map_vk(RenderError::RecreateDeviceWaitIdle)?;
-
             let extent = vk::Extent2D {
                 height: window_size.height,
                 width: window_size.width,
@@ -308,6 +351,11 @@ impl Base {
             else {
                 return Ok(false);
             };
+
+            self.device_data
+                .device
+                .device_wait_idle()
+                .map_vk(RenderError::RecreateDeviceWaitIdle)?;
 
             let new_depth_buffering_data = self.create_depth_image(command_pool, surface_extent)?;
 
@@ -428,6 +476,17 @@ impl Base {
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                 )?,
             );
+
+            if let Some(data) = self.depth_buffering_data.as_ref() {
+                // Frame slots can overlap on the same queue. Order all prior depth
+                // reads, writes, and clears before this pass clears the shared image.
+                self.transition_image_layout(
+                    command_buffer,
+                    data.depth_image.image,
+                    data.aspect_mask,
+                    depth_attachment_barrier(),
+                );
+            }
 
             device.cmd_begin_rendering(command_buffer, &rendering_info);
             for draw in draws {
@@ -820,13 +879,7 @@ impl Base {
             usage: vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
         })?;
 
-        let aspect_mask = if depth_format == vk::Format::D32_SFLOAT_S8_UINT
-            || depth_format == vk::Format::D24_UNORM_S8_UINT
-        {
-            vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL
-        } else {
-            vk::ImageAspectFlags::DEPTH
-        };
+        let aspect_mask = depth_aspect_mask(depth_format);
         let transition = TransitionImageLayoutDesc::from_layouts(
             vk::ImageLayout::UNDEFINED,
             vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -853,7 +906,8 @@ impl Base {
 
         Ok(DepthBufferingData {
             depth_image_view,
-            _depth_image: depth_image,
+            depth_image,
+            aspect_mask,
         })
     }
 }
@@ -877,7 +931,10 @@ mod tests {
     use ash::vk;
     use nalgebra_glm::Mat4;
 
-    use super::{invalidate_with_wait, mat4_bytes};
+    use super::{
+        TransitionImageLayoutDesc, depth_aspect_mask, depth_attachment_barrier,
+        invalidate_with_wait, mat4_bytes,
+    };
 
     #[test]
     fn invalidation_cleanup_requires_cleanup_safe_wait() {
@@ -902,6 +959,72 @@ mod tests {
 
             assert_eq!(result, wait_result);
             assert_eq!(cleanup_calls.get(), 0);
+        }
+    }
+
+    #[test]
+    fn depth_barrier_covers_prior_and_current_attachment_access() {
+        let barrier = depth_attachment_barrier();
+        let stages = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
+        let access = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+            | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE;
+
+        assert_eq!(
+            barrier.old_layout,
+            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        );
+        assert_eq!(barrier.new_layout, barrier.old_layout);
+        assert_eq!(barrier.src_stage_mask, stages);
+        assert_eq!(barrier.dst_stage_mask, stages);
+        assert_eq!(barrier.src_access_mask, access);
+        assert_eq!(barrier.dst_access_mask, access);
+    }
+
+    #[test]
+    fn initial_depth_transition_remains_undefined_to_attachment_optimal() {
+        let transition = TransitionImageLayoutDesc::from_layouts(
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        )
+        .expect("the initial depth transition is supported");
+
+        assert_eq!(transition.old_layout, vk::ImageLayout::UNDEFINED);
+        assert_eq!(
+            transition.new_layout,
+            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        );
+        assert_eq!(
+            transition.src_stage_mask,
+            vk::PipelineStageFlags2::TOP_OF_PIPE
+        );
+        assert!(transition.src_access_mask.is_empty());
+        assert_eq!(
+            transition.dst_stage_mask,
+            vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS
+        );
+        assert_eq!(
+            transition.dst_access_mask,
+            vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
+        );
+    }
+
+    #[test]
+    fn depth_aspects_include_stencil_only_for_combined_formats() {
+        assert_eq!(
+            depth_aspect_mask(vk::Format::D32_SFLOAT),
+            vk::ImageAspectFlags::DEPTH
+        );
+        for format in [
+            vk::Format::D32_SFLOAT_S8_UINT,
+            vk::Format::D24_UNORM_S8_UINT,
+        ] {
+            assert_eq!(
+                depth_aspect_mask(format),
+                vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL
+            );
         }
     }
 

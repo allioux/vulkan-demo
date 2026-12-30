@@ -55,7 +55,7 @@ impl StdError for ReflectionError {}
 pub type Result<T> = std::result::Result<T, RenderError>;
 
 /// Errors produced by the rendering library, grouped by the failed operation.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum RenderError {
     #[error("Invalid mesh ID: {0:?}")]
     InvalidMeshId(MeshId),
@@ -133,6 +133,10 @@ pub enum RenderError {
     EnumerateInstanceExtensionProperties(#[source] VulkanError),
     #[error("Failed to create the Vulkan instance: {0}")]
     CreateInstance(#[source] VulkanError),
+    #[error("Failed to create the Vulkan debug-utils messenger: {0}")]
+    CreateDebugUtilsMessenger(#[source] VulkanError),
+    #[error("Vulkan debug-utils reported error(s):\n{0}")]
+    ValidationFailed(String),
     #[error("Failed to create the surface factory: {0}")]
     CreateSurfaceFactory(#[source] VulkanError),
     #[error("Failed to get the window handle: {0}")]
@@ -303,9 +307,9 @@ pub enum RenderError {
     SubmitQueue(#[source] VulkanError),
     #[error("Failed to present the frame queue: {0}")]
     PresentQueue(#[source] VulkanError),
-    #[error("The renderer is unusable because an earlier frame failed; create a new one")]
+    #[error("The renderer is unusable because an earlier operation failed; create a new one")]
     RendererFailed,
-    #[error("Swapchain recreation failed: {0}; will retry on the next nonzero resize")]
+    #[error("Swapchain recreation failed: {0}; an explicit retry may succeed")]
     RecreatePending(#[source] Box<RenderError>),
     #[error("Fatal swapchain cleanup error: {cleanup}; primary recreation error: {primary}")]
     FatalRecreation {
@@ -326,6 +330,11 @@ impl RenderError {
             current = error.source();
         }
         None
+    }
+
+    /// Returns true only for an outer retryable-recreation error.
+    pub fn is_retry_pending(&self) -> bool {
+        matches!(self, RenderError::RecreatePending(_))
     }
 
     pub(crate) fn is_fatal_recreation(&self) -> bool {
