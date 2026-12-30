@@ -146,6 +146,31 @@ fn expect_texture_still_referenced(result: Result<(), RenderError>, expected: Te
     }
 }
 
+fn expect_stale_resource_ids(
+    renderer: &mut Renderer,
+    program: ShaderProgramId,
+    mesh: MeshId,
+    texture: TextureId,
+    material: MaterialId,
+) {
+    assert!(matches!(
+        renderer.destroy_material(material),
+        Err(RenderError::InvalidMaterialId(actual)) if actual == material
+    ));
+    assert!(matches!(
+        renderer.destroy_shader_program(program),
+        Err(RenderError::InvalidShaderProgramId(actual)) if actual == program
+    ));
+    assert!(matches!(
+        renderer.destroy_texture(texture),
+        Err(RenderError::InvalidTextureId(actual)) if actual == texture
+    ));
+    assert!(matches!(
+        renderer.destroy_mesh(mesh),
+        Err(RenderError::InvalidMeshId(actual)) if actual == mesh
+    ));
+}
+
 const MAX_PRESENT_ATTEMPTS: usize = 8;
 
 fn render_presented(renderer: &mut Renderer, camera: &Camera) -> EyreResult<()> {
@@ -163,13 +188,6 @@ fn render_presented(renderer: &mut Renderer, camera: &Camera) -> EyreResult<()> 
     Err(eyre!(
         "Vulkan self-test did not present a frame after {MAX_PRESENT_ATTEMPTS} attempts"
     ))
-}
-
-fn render_slots(renderer: &mut Renderer, camera: &Camera, count: u32) -> EyreResult<()> {
-    for _ in 0..count {
-        render_presented(renderer, camera)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn run_destruction_cycle(
@@ -207,23 +225,74 @@ pub(crate) fn run_destruction_cycle(
         material,
         transform: transform_from_matrix(&Mat4::identity()),
     };
-    // Exercise the direct API first, then reuse the same description through CPU scene sync.
+
+    // Exercise the direct API before adding a temporary scene node. The mesh and
+    // material checks prove the direct object's references; the program and texture
+    // checks prove the material's references.
     let direct_object = renderer.create_object(desc)?;
     render_presented(renderer, &camera)?;
     expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
     expect_material_still_referenced(renderer.destroy_material(material), material);
     expect_shader_program_still_referenced(renderer.destroy_shader_program(program), program);
     expect_texture_still_referenced(renderer.destroy_texture(texture), texture);
+
+    // Fail real scene creation with stale IDs before any temporary object is retired.
+    // The valid node follows both invalid nodes, so it can only be created by the final retry.
+    let stale_mesh = renderer.create_mesh(temporary_mesh())?;
+    renderer.destroy_mesh(stale_mesh)?;
+    let stale_material = renderer.create_material(MaterialDesc {
+        program,
+        base_color: texture,
+        sampler: SamplerDesc::default(),
+    })?;
+    renderer.destroy_material(stale_material)?;
+    let invalid_mesh_desc = ObjectDesc {
+        mesh: stale_mesh,
+        ..desc
+    };
+    let invalid_mesh_node = demo.scene.add_node(invalid_mesh_desc);
+    let invalid_material_desc = ObjectDesc {
+        material: stale_material,
+        ..desc
+    };
+    let invalid_material_node = demo.scene.add_node(invalid_material_desc);
+    let node = demo.scene.add_node(desc);
+
+    assert!(matches!(
+        renderer.sync_scene(&demo.scene),
+        Err(RenderError::InvalidMeshId(actual)) if actual == stale_mesh
+    ));
+    assert_eq!(
+        demo.scene.remove_node(invalid_mesh_node),
+        Some(invalid_mesh_desc)
+    );
+    assert!(matches!(
+        renderer.sync_scene(&demo.scene),
+        Err(RenderError::InvalidMaterialId(actual)) if actual == stale_material
+    ));
+    assert_eq!(
+        demo.scene.remove_node(invalid_material_node),
+        Some(invalid_material_desc)
+    );
+    renderer.sync_scene(&demo.scene)?;
+
     renderer.destroy_object(direct_object)?;
     assert!(matches!(
         renderer.destroy_object(direct_object),
         Err(RenderError::InvalidObjectId(actual)) if actual == direct_object
     ));
+    assert!(matches!(
+        renderer.set_object_transform(direct_object, desc.transform),
+        Err(RenderError::InvalidObjectId(actual)) if actual == direct_object
+    ));
 
-    let node = demo.scene.add_node(desc);
-    renderer.sync_scene(&demo.scene)?;
+    // The direct object is gone, so these references can only come from the valid node
+    // created by the retry above.
+    expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
+    expect_material_still_referenced(renderer.destroy_material(material), material);
 
-    // Submit another frame with the scene-bound node and check its active references.
+    // Submit another frame with the scene-bound node. Mesh and material checks prove
+    // the object's references; program and texture checks prove the material's.
     render_presented(renderer, &camera)?;
     expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
     expect_material_still_referenced(renderer.destroy_material(material), material);
@@ -242,24 +311,45 @@ pub(crate) fn run_destruction_cycle(
     renderer.destroy_mesh(mesh)?;
 
     assert!(demo.scene.remove_node(node).is_none());
-    assert!(matches!(
-        renderer.destroy_material(material),
-        Err(RenderError::InvalidMaterialId(actual)) if actual == material
-    ));
-    assert!(matches!(
-        renderer.destroy_shader_program(program),
-        Err(RenderError::InvalidShaderProgramId(actual)) if actual == program
-    ));
-    assert!(matches!(
-        renderer.destroy_texture(texture),
-        Err(RenderError::InvalidTextureId(actual)) if actual == texture
-    ));
-    assert!(matches!(
-        renderer.destroy_mesh(mesh),
-        Err(RenderError::InvalidMeshId(actual)) if actual == mesh
-    ));
+    expect_stale_resource_ids(renderer, program, mesh, texture, material);
 
-    render_slots(renderer, &camera, frames_in_flight)?;
+    // Create replacements immediately after the destroy calls. Older frames may still be
+    // pending initially, but mesh upload waits for queue idle. Only ID distinctness is checked,
+    // not physical slot reuse or reclamation timing.
+    let recycled_program =
+        renderer.create_shader_program(demo_shaders(), ShaderInterface::TexturedMaterial)?;
+    let recycled_mesh = renderer.create_mesh(temporary_mesh())?;
+    let recycled_texture = renderer.create_texture(checker_texture())?;
+    let recycled_material = renderer.create_material(MaterialDesc {
+        program: recycled_program,
+        base_color: recycled_texture,
+        sampler: SamplerDesc::default(),
+    })?;
+    assert!(recycled_program != program);
+    assert!(recycled_mesh != mesh);
+    assert!(recycled_texture != texture);
+    assert!(recycled_material != material);
+
+    // Old IDs must not resolve to the active replacements and destroy their resources.
+    expect_stale_resource_ids(renderer, program, mesh, texture, material);
+
+    let recycled_object = renderer.create_object(ObjectDesc {
+        mesh: recycled_mesh,
+        material: recycled_material,
+        transform: transform_from_matrix(&Mat4::identity()),
+    })?;
+    render_presented(renderer, &camera)?;
+    renderer.destroy_object(recycled_object)?;
+    renderer.destroy_material(recycled_material)?;
+    renderer.destroy_shader_program(recycled_program)?;
+    renderer.destroy_texture(recycled_texture)?;
+    renderer.destroy_mesh(recycled_mesh)?;
+
+    for _ in 0..frames_in_flight {
+        demo.update_scene();
+        renderer.sync_scene(&demo.scene)?;
+        render_presented(renderer, &camera)?;
+    }
     Ok(())
 }
 
