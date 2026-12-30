@@ -1,11 +1,11 @@
 [package]
-name = "vulkan_example"
+name = "demo"
 version.workspace = true
 edition.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "vulkan_example"
+name = "demo"
 path = "src/main.rs"
 
 [dependencies]
@@ -14,7 +14,7 @@ image.workspace = true
 nalgebra-glm.workspace = true
 thiserror.workspace = true
 tobj.workspace = true
-vulkan-playground.workspace = true
+engine.workspace = true
 winit.workspace = true
 
 [build-dependencies]

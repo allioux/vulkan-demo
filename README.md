@@ -1,4 +1,4 @@
-# Vulkan playground
+# Engine
 
 The infamous [Vulkan Tutorial](https://vulkan-tutorial.com/) in Rust (to begin with).
 
@@ -6,8 +6,8 @@ The infamous [Vulkan Tutorial](https://vulkan-tutorial.com/) in Rust (to begin w
 
 ## Workspace layout
 
-- `crates/vulkan-playground` is the reusable rendering library. Its Vulkan backend is private.
-- `crates/vulkan_example` is the demonstration executable. It owns the event loop, demo assets, and shader build script, and depends on the library by path.
+- `crates/engine` is the reusable rendering library. Its Vulkan backend is private.
+- `crates/demo` is the demonstration executable. It owns the event loop, demo assets, and shader build script, and depends on the library by path.
 
 The demo uses the public resource API to render two objects that share one mesh and one shader program while using independent materials, textures, and transforms. It creates the program with `Renderer::create_shader_program`, references it from both `MaterialDesc` values, and uploads both textures with `Renderer::create_textures`; `create_texture` remains available for single-texture uploads.
 
@@ -26,18 +26,18 @@ Shaders may target SPIR-V 1.0 through 1.6. Reflection uses a private, bounded Ru
 Run the demonstration from the workspace root:
 
 ```sh
-cargo run -p vulkan_example
+cargo run -p demo
 ```
 
 Normal launches create only the persistent demo scene. To also exercise deferred destruction during startup, pass the explicit self-test flag:
 
 ```sh
-cargo run -p vulkan_example -- --self-test
+cargo run -p demo -- --self-test
 ```
 
 The self-test exercises direct-object and CPU-scene-node destruction, stale mesh/material synchronization failures and retry, stale direct calls, immediate resource recreation with distinct IDs, dependent retirement, and bounded normal scene updates. After its bounded presented-frame checks, it exits through `winit` and explicitly drops the application; success prints `Vulkan self-test application shutdown complete`. Normal launches do not auto-exit. If an incomplete self-test returns from `run_app`, it produces an error instead of printing success; automation should require both exit code 0 and the shutdown message, with an external timeout for zero-size startup or a hung driver. This remains a submission/destruction smoke test, not a GPU readback assertion or physical-reclamation proof. Device loss during the final `Renderer::drop` wait is cleanup-safe but is not propagated to the demo's exit status. Readback is intentionally deferred to avoid expanding the backend and public renderer API.
 
-At startup, the demo logs the selected device and driver, instance and device API versions, and the enabled extensions and layers. On Linux, setting `VK_DRIVER_FILES` to one ICD JSON file forces that driver—for example, `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json cargo run -p vulkan_example` selects NVIDIA.
+At startup, the demo logs the selected device and driver, instance and device API versions, and the enabled extensions and layers. On Linux, setting `VK_DRIVER_FILES` to one ICD JSON file forces that driver—for example, `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json cargo run -p demo` selects NVIDIA.
 
 ## Requirements
 
@@ -51,7 +51,7 @@ Add the library as a path dependency in the consuming package:
 
 ```toml
 [dependencies]
-vulkan-playground = { path = "/path/to/vulkan-playground/crates/vulkan-playground" }
+engine = { path = "/path/to/repository/crates/engine" }
 ```
 
 Cargo ignores patch tables declared by dependencies. Copy **both** patch tables from this repository's root [`Cargo.toml`](Cargo.toml) into the top-level consuming `Cargo.toml`, and keep them synchronized when the pinned revisions change:
@@ -75,7 +75,7 @@ Use macOS 26 or later with a current LunarG Vulkan SDK that includes KosmicKrisp
 ```sh
 source /path/to/VulkanSDK/setup-env.sh
 vulkaninfo --summary
-cargo run -p vulkan_example
+cargo run -p demo
 ```
 
 Confirm that `vulkaninfo` reports KosmicKrisp and Vulkan 1.4. Then verify rendering, window resizing, and closing the window without validation errors or VMA leak reports. Older systems that only provide MoltenVK without Vulkan 1.4 are not currently supported.

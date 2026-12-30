@@ -15,7 +15,7 @@ use winit::{
     event_loop::{ControlFlow, EventLoop},
 };
 
-use vulkan_playground::{FrameStatus, RenderError, Renderer, ShaderInterface};
+use engine::{FrameStatus, RenderError, Renderer, ShaderInterface};
 
 fn joined_or_none(values: &[String]) -> String {
     if values.is_empty() {
@@ -220,7 +220,7 @@ impl ApplicationHandler for Application {
         }
 
         let window_attributes = winit::window::Window::default_attributes()
-            .with_title("Vulkan playground")
+            .with_title("Demo")
             .with_inner_size(LogicalSize {
                 width: 1024,
                 height: 768,

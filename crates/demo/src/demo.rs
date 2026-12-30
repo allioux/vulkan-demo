@@ -2,14 +2,14 @@ use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use eyre::{Result as EyreResult, eyre};
-use image::ImageReader;
-use nalgebra_glm::{Mat4, Vec3};
-use vulkan_playground::{
+use engine::{
     Camera, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, NodeId, ObjectDesc,
     RenderError, Renderer, RendererConfig, SamplerDesc, Scene, ShaderInterface, ShaderProgramId,
     ShaderSet, ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
 };
+use eyre::{Result as EyreResult, eyre};
+use image::ImageReader;
+use nalgebra_glm::{Mat4, Vec3};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DemoError {
@@ -81,7 +81,7 @@ pub(crate) fn create_object_descs(
     mesh: MeshData,
     room_texture: TextureData,
     checker_texture: TextureData,
-) -> Result<DemoObjects, vulkan_playground::RenderError> {
+) -> Result<DemoObjects, engine::RenderError> {
     let mesh = renderer.create_mesh(mesh)?;
     let [room_texture, checker_texture]: [TextureId; 2] = renderer
         .create_textures(vec![room_texture, checker_texture])?

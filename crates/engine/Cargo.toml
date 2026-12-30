@@ -1,10 +1,10 @@
 [package]
-name = "vulkan-playground"
+name = "engine"
 version.workspace = true
 edition.workspace = true
 
 [lib]
-name = "vulkan_playground"
+name = "engine"
 path = "src/lib.rs"
 
 [dependencies]

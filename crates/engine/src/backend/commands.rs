@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn persistently_unresolved_wait_aborts_before_freeing() {
-        const CHILD_ENV: &str = "VULKAN_PLAYGROUND_TEST_UNRESOLVED_WAIT";
+        const CHILD_ENV: &str = "ENGINE_TEST_UNRESOLVED_WAIT";
         const TEST_NAME: &str =
             "backend::commands::tests::persistently_unresolved_wait_aborts_before_freeing";
 

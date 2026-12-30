@@ -479,6 +479,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "demo"
+version = "0.1.0"
+dependencies = [
+ "engine",
+ "eyre",
+ "image",
+ "nalgebra-glm",
+ "shaderc",
+ "thiserror 2.0.27",
+ "tobj",
+ "winit",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -510,6 +524,20 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "ash-window",
+ "nalgebra-glm",
+ "rspirv",
+ "shaderc",
+ "thiserror 2.0.27",
+ "vk-mem",
+ "winit",
+]
 
 [[package]]
 name = "equator"
@@ -2300,34 +2328,6 @@ dependencies = [
  "ash",
  "bitflags 2.13.3",
  "cc",
-]
-
-[[package]]
-name = "vulkan-playground"
-version = "0.1.0"
-dependencies = [
- "ash",
- "ash-window",
- "nalgebra-glm",
- "rspirv",
- "shaderc",
- "thiserror 2.0.27",
- "vk-mem",
- "winit",
-]
-
-[[package]]
-name = "vulkan_example"
-version = "0.1.0"
-dependencies = [
- "eyre",
- "image",
- "nalgebra-glm",
- "shaderc",
- "thiserror 2.0.27",
- "tobj",
- "vulkan-playground",
- "winit",
 ]
 
 [[package]]

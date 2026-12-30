@@ -2,18 +2,18 @@
 
 ## Objective
 
-Turn this project into a reusable rendering engine library while keeping `vulkan_example` as a small binary that demonstrates the library with the Viking room scene.
+Turn this project into a reusable rendering engine library while keeping `demo` as a small binary that demonstrates the library with the Viking room scene.
 
 The refactor should preserve the working Vulkan 1.4 renderer, including Linux and macOS support, batched texture uploads, host-image-copy support with staging fallback, resize handling, and validation-clean shutdown.
 
 ## Current state
 
-- The root manifest is a virtual Cargo workspace with two packages: `crates/vulkan-playground` for the reusable library and `crates/vulkan_example` for the demonstration executable. The executable depends on the library by path, and each package declares only its own direct dependencies.
-- `crates/vulkan_example/src/main.rs` owns `winit`, window creation, and application lifecycle. `crates/vulkan_example/src/demo.rs` owns Viking-room asset loading, demo shader selection, camera setup, two-object composition, and rotation policy. Both objects share one mesh but have independent materials, textures, and transforms; the second texture is a generated checkerboard. The executable crate also owns the demo assets and shader build script.
-- `crates/vulkan-playground/src/renderer.rs` owns the public `Renderer`/`RendererConfig` API, common initialization, resource creation/destruction, frame submission/presentation, recreation, deferred reclamation, and shutdown. `crates/vulkan-playground/src/renderer/frame.rs` and `resources.rs` contain reusable frame state, status, recreation, and resource-creation policy.
-- `crates/vulkan-playground/src/scene.rs` and `crates/vulkan-playground/src/scene/` define engine-owned mesh, vertex, texture, sampler/material, shader, camera, transform, and object inputs, the CPU-owned `Scene`/`NodeId` model, plus opaque `MeshId`, `TextureId`, `MaterialId`, `ObjectId`, and `NodeId` values. They do not expose Vulkan or VMA types.
-- `crates/vulkan-playground/src/renderer/scene.rs` contains the private `GpuScene`, which coordinates stored `GpuObject`, `GpuMesh`, `GpuTexture`, and `GpuMaterial` resources and the canonical pipeline. Each object owns its transform, descriptor pool, and descriptor sets. `GpuScene` owns the shared per-flight-frame camera buffers, and each draw records its model as a 64-byte push constant. `renderer/scene/sync.rs` reconciles the CPU scene with private GPU objects and preserves deterministic draw order. `Renderer::new` initializes the shared frame data, resources and objects are created explicitly, and `Renderer::render` takes only a camera.
-- `crates/vulkan-playground/src/lib.rs` re-exports the renderer, resource and object IDs, engine-owned input types, frame statuses, and typed errors. `crates/vulkan-playground/src/backend/` contains the Vulkan implementation and RAII object wrappers as a private library module. The executable handles retryable recreation by matching `RenderError` directly.
+- The root manifest is a virtual Cargo workspace with two packages: `crates/engine` for the reusable library and `crates/demo` for the demonstration executable. The executable depends on the library by path, and each package declares only its own direct dependencies.
+- `crates/demo/src/main.rs` owns `winit`, window creation, and application lifecycle. `crates/demo/src/demo.rs` owns Viking-room asset loading, demo shader selection, camera setup, two-object composition, and rotation policy. Both objects share one mesh but have independent materials, textures, and transforms; the second texture is a generated checkerboard. The executable crate also owns the demo assets and shader build script.
+- `crates/engine/src/renderer.rs` owns the public `Renderer`/`RendererConfig` API, common initialization, resource creation/destruction, frame submission/presentation, recreation, deferred reclamation, and shutdown. `crates/engine/src/renderer/frame.rs` and `resources.rs` contain reusable frame state, status, recreation, and resource-creation policy.
+- `crates/engine/src/scene.rs` and `crates/engine/src/scene/` define engine-owned mesh, vertex, texture, sampler/material, shader, camera, transform, and object inputs, the CPU-owned `Scene`/`NodeId` model, plus opaque `MeshId`, `TextureId`, `MaterialId`, `ObjectId`, and `NodeId` values. They do not expose Vulkan or VMA types.
+- `crates/engine/src/renderer/scene.rs` contains the private `GpuScene`, which coordinates stored `GpuObject`, `GpuMesh`, `GpuTexture`, and `GpuMaterial` resources and the canonical pipeline. Each object owns its transform, descriptor pool, and descriptor sets. `GpuScene` owns the shared per-flight-frame camera buffers, and each draw records its model as a 64-byte push constant. `renderer/scene/sync.rs` reconciles the CPU scene with private GPU objects and preserves deterministic draw order. `Renderer::new` initializes the shared frame data, resources and objects are created explicitly, and `Renderer::render` takes only a camera.
+- `crates/engine/src/lib.rs` re-exports the renderer, resource and object IDs, engine-owned input types, frame statuses, and typed errors. `crates/engine/src/backend/` contains the Vulkan implementation and RAII object wrappers as a private library module. The executable handles retryable recreation by matching `RenderError` directly.
 - The executable's GLSL shaders compile into `OUT_DIR` and are embedded with `include_bytes!`; generated `.spv` files are absent from the source tree. Models and textures resolve from the executable crate's `CARGO_MANIFEST_DIR`, independently of the process working directory.
 - Initialization unwind and the single-time command lifecycle use RAII object wrappers with stage-level failure-injection coverage.
 - Swapchain recreation explicitly invalidates the old generation and retries; it does not preserve the old generation transactionally.
@@ -21,11 +21,11 @@ The refactor should preserve the working Vulkan 1.4 renderer, including Linux an
 
 ## Architectural decisions
 
-1. **Use a two-package Cargo workspace.** `crates/vulkan-playground` is the library and `crates/vulkan_example` is the executable, connected by a path dependency. Shared versions live in `[workspace.dependencies]`, but each package declares only the dependencies it uses so the demo and backend dependency sets remain separate.
+1. **Use a two-package Cargo workspace.** `crates/engine` is the library and `crates/demo` is the executable, connected by a path dependency. Shared versions live in `[workspace.dependencies]`, but each package declares only the dependencies it uses so the demo and backend dependency sets remain separate.
 2. **Keep the Vulkan backend private.** Do not expose `ash`, `vk-mem`, raw Vulkan handles, `Base`, or `DeviceData` through the public API, and do not declare backend dependencies in the executable package.
 3. **Keep the executable responsible for the event loop initially.** The library owns rendering; the example owns window creation, input, demo assets, and scene composition. An optional engine-owned runtime can be added later.
 4. **Use engine-owned public data types.** Public APIs should use types such as `TextureFormat`, `Extent2D`, and `Extent3D`, not `vk::Format` or `vk::Extent3D`.
-5. **Use typed errors and frame statuses.** Library failures use operation-specific `thiserror` variants, while `vulkan_example` uses `eyre` only for reporting. Frame and resize calls return `FrameStatus`; Phase 4 introduces a flat CPU `Scene` and explicit private frame phases without adding a general render graph.
+5. **Use typed errors and frame statuses.** Library failures use operation-specific `thiserror` variants, while `demo` uses `eyre` only for reporting. Frame and resize calls return `FrameStatus`; Phase 4 introduces a flat CPU `Scene` and explicit private frame phases without adding a general render graph.
 6. **Avoid premature abstraction.** Do not introduce a multi-backend trait, ECS, bindless renderer, or general render graph before real examples require them.
 
 ## Target layout
@@ -33,7 +33,7 @@ The refactor should preserve the working Vulkan 1.4 renderer, including Linux an
 ```text
 Cargo.toml                  # Virtual workspace and shared dependency versions
 crates/
-├── vulkan-playground/      # Reusable library package
+├── engine/                 # Reusable library package
 │   ├── Cargo.toml
 │   └── src/
 │       ├── lib.rs
@@ -63,7 +63,7 @@ crates/
 │       │   └── texture.rs
 │       ├── backend.rs # Private Vulkan implementation
 │       └── backend/  # Vulkan submodules and RAII object wrappers
-└── vulkan_example/         # Demonstration executable package
+└── demo/                   # Demonstration executable package
     ├── Cargo.toml
     ├── build.rs            # Demo shader compilation
     ├── src/
@@ -77,13 +77,13 @@ crates/
 Run the demonstration with:
 
 ```bash
-cargo run -p vulkan_example
+cargo run -p demo
 ```
 
 Normal launches skip the temporary destruction cycle. Run it explicitly during startup with:
 
 ```bash
-cargo run -p vulkan_example -- --self-test
+cargo run -p demo -- --self-test
 ```
 
 ## Ownership boundaries
@@ -98,7 +98,7 @@ cargo run -p vulkan_example -- --self-test
 - Resource destruction and deferred cleanup.
 - Typed errors, resource identifiers, and frame statuses.
 
-### `vulkan_example` binary
+### `demo` binary
 
 - `EventLoop`, `Window`, and `ApplicationHandler` initially.
 - Demo assets and shader selection.
@@ -188,8 +188,8 @@ Tasks and status:
 
 - [x] Add `src/lib.rs` and a library target.
 - [x] Move `src/base/` behind a private `backend` module.
-- [x] Move reusable renderer code out of `vulkan_example.rs` into `Renderer` and its frame/resource modules.
-- [x] Add `src/bin/vulkan_example.rs` for the executable.
+- [x] Move reusable renderer code out of the executable into `Renderer` and its frame/resource modules.
+- [x] Add the demonstration executable target.
 - [x] Expose only a minimal `Renderer` facade initially.
 - [x] Replace dynamic errors with operation-specific `thiserror` variants and use `eyre` for binary reporting.
 - [x] Return explicit `FrameStatus` values from frame and resize operations.
