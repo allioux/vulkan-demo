@@ -114,7 +114,7 @@ impl<I: ResourceId, T> ResourceStore<I, T> {
 
 #[cfg(test)]
 mod tests {
-    use crate::scene::{MeshId, ResourceId, TextureId};
+    use crate::scene::{MeshId, ResourceId, ShaderProgramId, TextureId};
 
     use super::*;
 
@@ -151,6 +151,19 @@ mod tests {
         assert!(textures.get(stale).is_none());
         assert_eq!(textures.get(replacement).map(String::as_str), Some("new"));
         assert_eq!(textures.len(), 1);
+    }
+
+    #[test]
+    fn shader_program_ids_are_generation_safe() {
+        let mut programs = ResourceStore::<ShaderProgramId, &str>::new();
+        let old = programs.insert("old");
+        assert_eq!(programs.remove(old), Some("old"));
+        let new = programs.insert("new");
+
+        assert_eq!(new.index(), old.index());
+        assert_ne!(new.generation(), old.generation());
+        assert!(programs.get(old).is_none());
+        assert_eq!(programs.get(new), Some(&"new"));
     }
 
     #[test]

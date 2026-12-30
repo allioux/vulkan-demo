@@ -8,8 +8,8 @@ use crate::backend::vulkan::objects::{CommandBufferList, CommandPool, FenceList,
 use crate::backend::vulkan::{Base, wait_allows_cleanup};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
 use crate::scene::{
-    Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, ShaderSet,
-    TextureData, TextureId, Transform,
+    Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, ShaderInterface,
+    ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
 };
 
 pub(crate) mod frame;
@@ -25,18 +25,22 @@ use resources::{
 };
 use scene::GpuScene;
 
-/// Renderer-wide configuration and shader inputs.
+/// Renderer-wide configuration.
 #[derive(Debug)]
 pub struct RendererConfig {
     pub frames_in_flight: NonZeroU32,
-    pub shaders: ShaderSet,
 }
 
 impl RendererConfig {
-    pub fn new(shaders: ShaderSet) -> Self {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Default for RendererConfig {
+    fn default() -> Self {
         Self {
             frames_in_flight: NonZeroU32::new(2).expect("two is nonzero"),
-            shaders,
         }
     }
 }
@@ -57,19 +61,15 @@ pub struct Renderer {
 
 impl Renderer {
     fn initialize(window: Arc<Window>, config: RendererConfig) -> Result<Self> {
-        let RendererConfig {
-            frames_in_flight,
-            shaders,
-        } = config;
+        let RendererConfig { frames_in_flight } = config;
         let in_flight_frames = frames_in_flight.get();
-        shaders.validate()?;
 
         let window_size = window.inner_size();
         let mut base = Base::new(window)?;
         let (command_pool, command_buffers) = create_command_resources(&base, in_flight_frames)?;
         base.enable_depth_buffering(&command_pool)?;
 
-        let scene = GpuScene::new(&base, shaders, in_flight_frames)?;
+        let scene = GpuScene::new(in_flight_frames);
         let (image_available_semaphores, render_finished_semaphores, in_flight_fences) =
             create_frame_synchronization(&base, in_flight_frames)?;
 
@@ -125,6 +125,17 @@ impl Renderer {
         }
     }
 
+    /// Creates a shared shader program using the selected interface contract.
+    pub fn create_shader_program(
+        &mut self,
+        shaders: ShaderSet,
+        interface: ShaderInterface,
+    ) -> std::result::Result<ShaderProgramId, RenderError> {
+        self.reclaim_completed_slots()?;
+        self.scene
+            .create_shader_program(&self.base, shaders, interface)
+    }
+
     pub fn create_mesh(&mut self, data: MeshData) -> std::result::Result<MeshId, RenderError> {
         self.reclaim_completed_slots()?;
         self.scene.create_mesh(&self.base, &self.command_pool, data)
@@ -157,7 +168,7 @@ impl Renderer {
     ) -> std::result::Result<MaterialId, RenderError> {
         self.reclaim_completed_slots()?;
         self.scene
-            .create_material(&self.base, desc.base_color, desc.sampler)
+            .create_material(&self.base, desc.program, desc.base_color, desc.sampler)
     }
 
     pub fn create_object(
@@ -184,6 +195,14 @@ impl Renderer {
     pub fn destroy_material(&mut self, id: MaterialId) -> std::result::Result<(), RenderError> {
         self.frame.ensure_usable()?;
         self.scene.destroy_material(id)
+    }
+
+    pub fn destroy_shader_program(
+        &mut self,
+        id: ShaderProgramId,
+    ) -> std::result::Result<(), RenderError> {
+        self.frame.ensure_usable()?;
+        self.scene.destroy_shader_program(id)
     }
 
     pub fn destroy_texture(&mut self, id: TextureId) -> std::result::Result<(), RenderError> {

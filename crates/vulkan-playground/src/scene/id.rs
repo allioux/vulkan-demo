@@ -46,6 +46,10 @@ resource_id!(
 );
 resource_id!(TextureId, "Opaque identifier for a renderer-owned texture.");
 resource_id!(
+    ShaderProgramId,
+    "Opaque identifier for a renderer-owned shader program."
+);
+resource_id!(
     MaterialId,
     "Opaque identifier for a renderer-owned material."
 );

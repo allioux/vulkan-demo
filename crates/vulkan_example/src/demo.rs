@@ -2,12 +2,13 @@ use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use eyre::{Result as EyreResult, eyre};
 use image::ImageReader;
 use nalgebra_glm::{Mat4, Vec3};
 use vulkan_playground::{
-    Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, RenderError,
-    Renderer, RendererConfig, SamplerDesc, ShaderSet, ShaderSource, TextureData, TextureFormat,
-    TextureId, Transform, Vertex,
+    Camera, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId,
+    RenderError, Renderer, RendererConfig, SamplerDesc, ShaderInterface, ShaderProgramId,
+    ShaderSet, ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +31,7 @@ pub(crate) enum DemoError {
 
 pub(crate) struct DemoAssets {
     pub config: RendererConfig,
+    pub shaders: ShaderSet,
     pub mesh: MeshData,
     pub room_texture: TextureData,
     pub checker_texture: TextureData,
@@ -44,22 +46,28 @@ fn asset_path(relative_path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative_path)
 }
 
+fn demo_shaders() -> ShaderSet {
+    ShaderSet {
+        vertex: ShaderSource::new(
+            include_bytes!(concat!(env!("OUT_DIR"), "/shader_vert.spv")).to_vec(),
+            "main",
+        ),
+        fragment: ShaderSource::new(
+            include_bytes!(concat!(env!("OUT_DIR"), "/shader_frag.spv")).to_vec(),
+            "main",
+        ),
+    }
+}
+
 impl DemoAssets {
     pub fn load() -> Result<Self, DemoError> {
         let mesh = load_mesh(&asset_path("models/viking_room.obj"))?;
-        let config = RendererConfig::new(ShaderSet {
-            vertex: ShaderSource::new(
-                include_bytes!(concat!(env!("OUT_DIR"), "/shader_vert.spv")).to_vec(),
-                "main",
-            ),
-            fragment: ShaderSource::new(
-                include_bytes!(concat!(env!("OUT_DIR"), "/shader_frag.spv")).to_vec(),
-                "main",
-            ),
-        });
+        let config = RendererConfig::new();
+        let shaders = demo_shaders();
         let room_texture = load_texture(&asset_path("textures/viking_room.png"))?;
         Ok(Self {
             config,
+            shaders,
             mesh,
             room_texture,
             checker_texture: checker_texture(),
@@ -69,6 +77,7 @@ impl DemoAssets {
 
 pub(crate) fn create_objects(
     renderer: &mut Renderer,
+    program: ShaderProgramId,
     mesh: MeshData,
     room_texture: TextureData,
     checker_texture: TextureData,
@@ -79,10 +88,12 @@ pub(crate) fn create_objects(
         .try_into()
         .expect("two textures were requested");
     let room_material = renderer.create_material(MaterialDesc {
+        program,
         base_color: room_texture,
         sampler: SamplerDesc::default(),
     })?;
     let checker_material = renderer.create_material(MaterialDesc {
+        program,
         base_color: checker_texture,
         sampler: SamplerDesc::default(),
     })?;
@@ -116,6 +127,17 @@ fn expect_material_still_referenced(result: Result<(), RenderError>, expected: M
     }
 }
 
+fn expect_shader_program_still_referenced(
+    result: Result<(), RenderError>,
+    expected: ShaderProgramId,
+) {
+    match result {
+        Err(RenderError::ShaderProgramStillReferenced(actual)) if actual == expected => {}
+        Err(error) => panic!("unexpected shader program destruction error: {error}"),
+        Ok(()) => panic!("shader program destruction unexpectedly succeeded"),
+    }
+}
+
 fn expect_texture_still_referenced(result: Result<(), RenderError>, expected: TextureId) {
     match result {
         Err(RenderError::TextureStillReferenced(actual)) if actual == expected => {}
@@ -124,9 +146,28 @@ fn expect_texture_still_referenced(result: Result<(), RenderError>, expected: Te
     }
 }
 
-fn render_slots(renderer: &mut Renderer, camera: &Camera, count: u32) -> Result<(), RenderError> {
+const MAX_PRESENT_ATTEMPTS: usize = 8;
+
+fn render_presented(renderer: &mut Renderer, camera: &Camera) -> EyreResult<()> {
+    for _ in 0..MAX_PRESENT_ATTEMPTS {
+        match renderer.render(camera)? {
+            FrameStatus::Presented => return Ok(()),
+            FrameStatus::Recreated => {}
+            FrameStatus::Suspended => {
+                return Err(eyre!(
+                    "Vulkan self-test cannot render while the window is suspended"
+                ));
+            }
+        }
+    }
+    Err(eyre!(
+        "Vulkan self-test did not present a frame after {MAX_PRESENT_ATTEMPTS} attempts"
+    ))
+}
+
+fn render_slots(renderer: &mut Renderer, camera: &Camera, count: u32) -> EyreResult<()> {
     for _ in 0..count {
-        renderer.render(camera)?;
+        render_presented(renderer, camera)?;
     }
     Ok(())
 }
@@ -135,12 +176,28 @@ pub(crate) fn run_destruction_cycle(
     renderer: &mut Renderer,
     camera: &Camera,
     frames_in_flight: u32,
-) -> Result<(), RenderError> {
+) -> EyreResult<()> {
     assert!(renderer.create_textures(Vec::new())?.is_empty());
 
+    let ShaderSet { fragment, .. } = demo_shaders();
+    let invalid_program = renderer.create_shader_program(
+        ShaderSet {
+            vertex: ShaderSource::new(vec![0; 4], "main"),
+            fragment,
+        },
+        ShaderInterface::TexturedMaterial,
+    );
+    assert!(matches!(
+        invalid_program,
+        Err(RenderError::InvalidVertexShaderLength { actual: 4 })
+    ));
+
+    let program =
+        renderer.create_shader_program(demo_shaders(), ShaderInterface::TexturedMaterial)?;
     let mesh = renderer.create_mesh(temporary_mesh())?;
     let texture = renderer.create_texture(checker_texture())?;
     let material = renderer.create_material(MaterialDesc {
+        program,
         base_color: texture,
         sampler: SamplerDesc::default(),
     })?;
@@ -150,22 +207,28 @@ pub(crate) fn run_destruction_cycle(
         transform: transform_from_matrix(&Mat4::identity()),
     })?;
 
-    // Record and submit the temporary object before retiring it.
-    renderer.render(camera)?;
+    // Record, submit, and present the temporary object before retiring it.
+    render_presented(renderer, camera)?;
     expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
     expect_material_still_referenced(renderer.destroy_material(material), material);
+    expect_shader_program_still_referenced(renderer.destroy_shader_program(program), program);
     expect_texture_still_referenced(renderer.destroy_texture(texture), texture);
 
     // Retired dependents do not block destruction. Retire the whole hierarchy
     // back to back while the submitted frame may still reference its GPU values.
     renderer.destroy_object(object)?;
     renderer.destroy_material(material)?;
+    renderer.destroy_shader_program(program)?;
     renderer.destroy_texture(texture)?;
     renderer.destroy_mesh(mesh)?;
 
     assert!(matches!(
         renderer.destroy_object(object),
         Err(RenderError::InvalidObjectId(actual)) if actual == object
+    ));
+    assert!(matches!(
+        renderer.destroy_shader_program(program),
+        Err(RenderError::InvalidShaderProgramId(actual)) if actual == program
     ));
     assert!(matches!(
         renderer.destroy_texture(texture),

@@ -6,7 +6,7 @@ use nalgebra_glm::Mat4;
 use spirv_reflect::ffi;
 
 use crate::error::{ReflectionError, RenderError, Result};
-use crate::scene::{ShaderSource, ShaderStage, Vertex};
+use crate::scene::{ShaderInterface, ShaderSource, ShaderStage, Vertex};
 
 use super::UniformBufferObject;
 
@@ -19,14 +19,34 @@ use reflection::{Block, BlockMember, ImageTraits, InputVariable};
 
 const DESCRIPTOR_SET: u32 = 0;
 
-pub(crate) fn vertex_binding_description() -> vk::VertexInputBindingDescription {
+pub(crate) struct ShaderLayout {
+    pub(crate) interface: ShaderInterface,
+    pub(crate) vertex_binding: vk::VertexInputBindingDescription,
+    pub(crate) vertex_attributes: Vec<vk::VertexInputAttributeDescription>,
+    pub(crate) descriptor_bindings: Vec<vk::DescriptorSetLayoutBinding<'static>>,
+}
+
+impl ShaderLayout {
+    pub(crate) fn new(interface: ShaderInterface) -> Self {
+        match interface {
+            ShaderInterface::TexturedMaterial => Self {
+                interface,
+                vertex_binding: vertex_binding_description(),
+                vertex_attributes: vertex_attribute_descriptions(),
+                descriptor_bindings: descriptor_set_layout_bindings().into_iter().collect(),
+            },
+        }
+    }
+}
+
+fn vertex_binding_description() -> vk::VertexInputBindingDescription {
     vk::VertexInputBindingDescription::default()
         .binding(0)
         .stride(size_of::<Vertex>() as u32)
         .input_rate(vk::VertexInputRate::VERTEX)
 }
 
-pub(crate) fn vertex_attribute_descriptions() -> Vec<vk::VertexInputAttributeDescription> {
+fn vertex_attribute_descriptions() -> Vec<vk::VertexInputAttributeDescription> {
     vec![
         vk::VertexInputAttributeDescription::default()
             .binding(0)
@@ -46,7 +66,7 @@ pub(crate) fn vertex_attribute_descriptions() -> Vec<vk::VertexInputAttributeDes
     ]
 }
 
-pub(crate) fn descriptor_set_layout_bindings() -> [vk::DescriptorSetLayoutBinding<'static>; 2] {
+fn descriptor_set_layout_bindings() -> [vk::DescriptorSetLayoutBinding<'static>; 2] {
     [
         vk::DescriptorSetLayoutBinding::default()
             .binding(0)
@@ -161,12 +181,20 @@ fn is_canonical_sampled_image(image: &ImageTraits) -> bool {
         && image.image_format == ffi::SpvImageFormat__SpvImageFormatUnknown
 }
 
-fn validate_vertex_inputs(module: &ReflectionModule, entry_point: &CStr) -> Result<()> {
+fn validate_vertex_inputs(
+    module: &ReflectionModule,
+    entry_point: &CStr,
+    layout: &ShaderLayout,
+) -> Result<()> {
     let inputs = module.input_variables(entry_point, ShaderStage::Vertex)?;
-    validate_vertex_input_list(inputs)
+    validate_vertex_input_list(inputs, &layout.vertex_attributes)
 }
 
-fn validate_vertex_input_list(mut inputs: Vec<InputVariable>) -> Result<()> {
+fn validate_vertex_input_list(
+    mut inputs: Vec<InputVariable>,
+    expected: &[vk::VertexInputAttributeDescription],
+) -> Result<()> {
+    let mut expected = expected.to_vec();
     inputs.retain(|input| {
         (input.decoration_flags
             & ffi::SpvReflectDecorationFlagBits_SPV_REFLECT_DECORATION_BUILT_IN as u32)
@@ -174,7 +202,6 @@ fn validate_vertex_input_list(mut inputs: Vec<InputVariable>) -> Result<()> {
     });
     inputs.sort_by_key(|input| input.location);
 
-    let mut expected = vertex_attribute_descriptions();
     expected.sort_by_key(|attribute| attribute.location);
     if inputs.len() != expected.len() {
         return Err(unsupported_interface(ShaderStage::Vertex));
@@ -200,13 +227,15 @@ fn validate_descriptor_bindings(
     module: &ReflectionModule,
     entry_point: &CStr,
     stage: ShaderStage,
+    layout: &ShaderLayout,
 ) -> Result<()> {
     let mut actual = module.descriptor_bindings(entry_point, stage)?;
     actual.sort_by_key(|binding| (binding.set, binding.binding));
 
     let stage_flags = vulkan_stage(stage);
-    let mut expected: Vec<_> = descriptor_set_layout_bindings()
-        .into_iter()
+    let mut expected: Vec<_> = layout
+        .descriptor_bindings
+        .iter()
         .filter(|binding| binding.stage_flags.contains(stage_flags))
         .collect();
     expected.sort_by_key(|binding| binding.binding);
@@ -224,9 +253,13 @@ fn validate_descriptor_bindings(
             return Err(unsupported_interface(stage));
         }
 
-        let valid_resource = match expected.descriptor_type {
-            vk::DescriptorType::UNIFORM_BUFFER => is_canonical_uniform_block(&actual.block),
-            vk::DescriptorType::COMBINED_IMAGE_SAMPLER => is_canonical_sampled_image(&actual.image),
+        let valid_resource = match (layout.interface, expected.descriptor_type) {
+            (ShaderInterface::TexturedMaterial, vk::DescriptorType::UNIFORM_BUFFER) => {
+                is_canonical_uniform_block(&actual.block)
+            }
+            (ShaderInterface::TexturedMaterial, vk::DescriptorType::COMBINED_IMAGE_SAMPLER) => {
+                is_canonical_sampled_image(&actual.image)
+            }
             _ => false,
         };
         if !valid_resource {
@@ -240,6 +273,7 @@ pub(crate) fn validate_shader(
     module: &ReflectionModule,
     source: &ShaderSource,
     stage: ShaderStage,
+    layout: &ShaderLayout,
 ) -> Result<CString> {
     let entry_point = CString::new(source.entry_point.as_str()).map_err(|error| match stage {
         ShaderStage::Vertex => RenderError::VertexEntryPointName(error),
@@ -261,8 +295,8 @@ pub(crate) fn validate_shader(
     }
 
     if stage == ShaderStage::Vertex {
-        validate_vertex_inputs(module, entry_point.as_c_str())?;
+        validate_vertex_inputs(module, entry_point.as_c_str(), layout)?;
     }
-    validate_descriptor_bindings(module, entry_point.as_c_str(), stage)?;
+    validate_descriptor_bindings(module, entry_point.as_c_str(), stage, layout)?;
     Ok(entry_point)
 }

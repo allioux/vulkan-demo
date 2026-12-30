@@ -30,6 +30,8 @@ mod swapchain_handle;
 mod texture;
 
 pub(crate) struct DrawCommand {
+    pub(crate) pipeline: vk::Pipeline,
+    pub(crate) pipeline_layout: vk::PipelineLayout,
     pub(crate) vertex_buffer: vk::Buffer,
     pub(crate) index_buffer: vk::Buffer,
     pub(crate) index_count: u32,
@@ -319,8 +321,6 @@ impl Base {
         command_buffer: vk::CommandBuffer,
         image: vk::Image,
         image_view: vk::ImageView,
-        graphics_pipeline: vk::Pipeline,
-        pipeline_layout: vk::PipelineLayout,
         draws: &[DrawCommand],
     ) -> Result<()> {
         unsafe {
@@ -334,11 +334,15 @@ impl Base {
                 .begin_command_buffer(command_buffer, &command_buffer_begin_info)
                 .map_vk(RenderError::BeginCommandBuffer)?;
 
-            device.cmd_bind_pipeline(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                graphics_pipeline,
-            );
+            let mut bound_pipeline = None;
+            if let Some(draw) = draws.first() {
+                device.cmd_bind_pipeline(
+                    command_buffer,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    draw.pipeline,
+                );
+                bound_pipeline = Some(draw.pipeline);
+            }
 
             let viewport = vk::Viewport::default()
                 .x(0.0)
@@ -402,6 +406,14 @@ impl Base {
 
             device.cmd_begin_rendering(command_buffer, &rendering_info);
             for draw in draws {
+                if bound_pipeline != Some(draw.pipeline) {
+                    device.cmd_bind_pipeline(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        draw.pipeline,
+                    );
+                    bound_pipeline = Some(draw.pipeline);
+                }
                 device.cmd_bind_vertex_buffers(command_buffer, 0, &[draw.vertex_buffer], &[0]);
                 device.cmd_bind_index_buffer(
                     command_buffer,
@@ -412,7 +424,7 @@ impl Base {
                 device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
-                    pipeline_layout,
+                    draw.pipeline_layout,
                     0,
                     &[draw.descriptor_set],
                     &[],

@@ -5,7 +5,7 @@ use std::num::TryFromIntError;
 
 use ash::vk;
 
-use crate::scene::{MaterialId, MeshId, ObjectId, TextureId};
+use crate::scene::{MaterialId, MeshId, ObjectId, ShaderProgramId, TextureId};
 
 /// A Vulkan status code without exposing the backend type in the public API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +63,8 @@ pub enum RenderError {
     InvalidTextureId(TextureId),
     #[error("Invalid material ID: {0:?}")]
     InvalidMaterialId(MaterialId),
+    #[error("Invalid shader program ID: {0:?}")]
+    InvalidShaderProgramId(ShaderProgramId),
     #[error("Invalid object ID: {0:?}")]
     InvalidObjectId(ObjectId),
     #[error("Cannot destroy mesh {0:?}: it is still referenced by an object")]
@@ -71,6 +73,8 @@ pub enum RenderError {
     TextureStillReferenced(TextureId),
     #[error("Cannot destroy material {0:?}: it is still referenced by an object")]
     MaterialStillReferenced(MaterialId),
+    #[error("Cannot destroy shader program {0:?}: it is still referenced by a material")]
+    ShaderProgramStillReferenced(ShaderProgramId),
 
     #[error("Mesh has no vertices")]
     NoMeshVertices,
@@ -95,9 +99,9 @@ pub enum RenderError {
     VertexShaderEntryPointNotFound { requested: String },
     #[error("Entry point {requested:?} was not found in the fragment shader")]
     FragmentShaderEntryPointNotFound { requested: String },
-    #[error("Vertex shader does not use the supported material interface")]
+    #[error("Vertex shader does not use the selected shader interface")]
     UnsupportedVertexShaderInterface,
-    #[error("Fragment shader does not use the supported material interface")]
+    #[error("Fragment shader does not use the selected shader interface")]
     UnsupportedFragmentShaderInterface,
 
     #[error("Camera contains a non-finite value")]

@@ -3,21 +3,19 @@ use std::sync::Arc;
 use ash::vk;
 use nalgebra_glm::Mat4;
 
-use crate::backend::vulkan::objects::{
-    CommandPool, DescriptorSetLayout, Pipeline, PipelineLayout, ShaderModule,
-};
-use crate::backend::vulkan::{Base, DrawCommand, PipelineDescriptor};
-use crate::error::{RenderError, Result, VkResultExt};
-use crate::renderer::resources::create_shader_module;
+use crate::backend::vulkan::objects::CommandPool;
+use crate::backend::vulkan::{Base, DrawCommand};
+use crate::error::{RenderError, Result};
 use crate::renderer::store::ResourceStore;
 use crate::scene::{
-    Camera, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, SamplerDesc, ShaderSet,
-    ShaderStage, TextureData, TextureId, Transform,
+    Camera, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, SamplerDesc, ShaderInterface,
+    ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
 };
 
 mod material;
 mod mesh;
 mod object;
+mod program;
 mod retirement;
 mod shader;
 mod texture;
@@ -25,11 +23,8 @@ mod texture;
 use material::GpuMaterial;
 use mesh::GpuMesh;
 use object::GpuObject;
+use program::GpuProgram;
 use retirement::Retirements;
-use shader::{
-    ReflectionModule, descriptor_set_layout_bindings, validate_shader,
-    vertex_attribute_descriptions, vertex_binding_description,
-};
 use texture::GpuTexture;
 
 #[derive(Clone, Copy)]
@@ -42,9 +37,10 @@ pub(crate) struct UniformBufferObject {
 
 struct GpuResources {
     // Fields drop in declaration order. Objects reference materials and meshes;
-    // materials reference textures. Dependents therefore drop before dependencies.
+    // materials reference programs and textures. Dependents drop before dependencies.
     objects: ResourceStore<ObjectId, GpuObject>,
     materials: ResourceStore<MaterialId, GpuMaterial>,
+    programs: ResourceStore<ShaderProgramId, GpuProgram>,
     textures: ResourceStore<TextureId, GpuTexture>,
     meshes: ResourceStore<MeshId, GpuMesh>,
 }
@@ -54,6 +50,7 @@ impl GpuResources {
         Self {
             objects: ResourceStore::new(),
             materials: ResourceStore::new(),
+            programs: ResourceStore::new(),
             textures: ResourceStore::new(),
             meshes: ResourceStore::new(),
         }
@@ -61,12 +58,6 @@ impl GpuResources {
 }
 
 pub(crate) struct GpuScene {
-    // Pipelines and layouts drop before the objects and resources they reference.
-    pipeline: Pipeline,
-    pipeline_layout: Arc<PipelineLayout>,
-    descriptor_set_layout: Arc<DescriptorSetLayout>,
-    _vert_module: Arc<ShaderModule>,
-    _frag_module: Arc<ShaderModule>,
     in_flight_frames: u32,
     // Retired objects can reference active dependencies, so they drop first.
     retirements: Retirements,
@@ -74,77 +65,22 @@ pub(crate) struct GpuScene {
 }
 
 impl GpuScene {
-    pub(crate) fn new(base: &Base, shaders: ShaderSet, in_flight_frames: u32) -> Result<Self> {
-        let ShaderSet { vertex, fragment } = shaders;
-
-        unsafe {
-            let vert_code = vertex.words(ShaderStage::Vertex)?;
-            let vert_reflect = ReflectionModule::new(&vert_code, ShaderStage::Vertex)?;
-            let vert_entry_name = validate_shader(&vert_reflect, &vertex, ShaderStage::Vertex)?;
-            let vert_module = create_shader_module(base, vert_code)?;
-
-            let frag_code = fragment.words(ShaderStage::Fragment)?;
-            let frag_reflect = ReflectionModule::new(&frag_code, ShaderStage::Fragment)?;
-            let frag_entry_name = validate_shader(&frag_reflect, &fragment, ShaderStage::Fragment)?;
-            let frag_module = create_shader_module(base, frag_code)?;
-
-            let vertex_binding_description = vertex_binding_description();
-            let vertex_attribute_descriptions = vertex_attribute_descriptions();
-            let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
-                .vertex_binding_descriptions(std::slice::from_ref(&vertex_binding_description))
-                .vertex_attribute_descriptions(&vertex_attribute_descriptions);
-            let shader_stages_info = [
-                vk::PipelineShaderStageCreateInfo::default()
-                    .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(vert_module.handle())
-                    .name(vert_entry_name.as_c_str()),
-                vk::PipelineShaderStageCreateInfo::default()
-                    .stage(vk::ShaderStageFlags::FRAGMENT)
-                    .module(frag_module.handle())
-                    .name(frag_entry_name.as_c_str()),
-            ];
-
-            let bindings = descriptor_set_layout_bindings();
-            let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-            let descriptor_set_layout = DescriptorSetLayout::new(
-                &base.device_data.device,
-                base.device_data
-                    .device
-                    .create_descriptor_set_layout(&layout_info, None)
-                    .map_vk(RenderError::CreateDescriptorSetLayout)?,
-            );
-
-            let descriptor_set_layout_handle = descriptor_set_layout.handle();
-            let pipeline_layout_info = vk::PipelineLayoutCreateInfo::default()
-                .set_layouts(std::slice::from_ref(&descriptor_set_layout_handle));
-            let pipeline_layout = PipelineLayout::new(
-                &base.device_data.device,
-                base.device_data
-                    .device
-                    .create_pipeline_layout(&pipeline_layout_info, None)
-                    .map_vk(RenderError::CreatePipelineLayout)?,
-            );
-            let pipeline = Pipeline::new(
-                &base.device_data.device,
-                base.create_pipeline(&PipelineDescriptor {
-                    pipeline_layout: pipeline_layout.handle(),
-                    vertex_input_info,
-                    shader_stages_info: &shader_stages_info,
-                })?,
-                &pipeline_layout,
-            );
-
-            Ok(Self {
-                pipeline,
-                pipeline_layout,
-                descriptor_set_layout,
-                _vert_module: vert_module,
-                _frag_module: frag_module,
-                in_flight_frames,
-                retirements: Retirements::new(in_flight_frames),
-                resources: GpuResources::empty(),
-            })
+    pub(crate) fn new(in_flight_frames: u32) -> Self {
+        Self {
+            in_flight_frames,
+            retirements: Retirements::new(in_flight_frames),
+            resources: GpuResources::empty(),
         }
+    }
+
+    pub(crate) fn create_shader_program(
+        &mut self,
+        base: &Base,
+        shaders: ShaderSet,
+        interface: ShaderInterface,
+    ) -> Result<ShaderProgramId> {
+        let program = GpuProgram::new(base, shaders, interface)?;
+        Ok(self.resources.programs.insert(program))
     }
 
     pub(crate) fn create_mesh(
@@ -188,13 +124,17 @@ impl GpuScene {
     pub(crate) fn create_material(
         &mut self,
         base: &Base,
+        program_id: ShaderProgramId,
         texture_id: TextureId,
         sampler: SamplerDesc,
     ) -> Result<MaterialId> {
+        if self.resources.programs.get(program_id).is_none() {
+            return Err(RenderError::InvalidShaderProgramId(program_id));
+        }
         if self.resources.textures.get(texture_id).is_none() {
             return Err(RenderError::InvalidTextureId(texture_id));
         }
-        let material = GpuMaterial::new(base, texture_id, sampler)?;
+        let material = GpuMaterial::new(base, program_id, texture_id, sampler)?;
         Ok(self.resources.materials.insert(material))
     }
 
@@ -208,6 +148,12 @@ impl GpuScene {
             .materials
             .get(desc.material)
             .ok_or(RenderError::InvalidMaterialId(desc.material))?;
+        let program_id = material.program_id();
+        let program = self
+            .resources
+            .programs
+            .get(program_id)
+            .ok_or(RenderError::InvalidShaderProgramId(program_id))?;
         let texture_id = material.texture_id();
         let texture = self
             .resources
@@ -216,7 +162,7 @@ impl GpuScene {
             .ok_or(RenderError::InvalidTextureId(texture_id))?;
         let object = GpuObject::new(
             base,
-            &self.descriptor_set_layout,
+            program.descriptor_set_layout(),
             desc,
             material,
             texture,
@@ -265,6 +211,22 @@ impl GpuScene {
         Ok(())
     }
 
+    pub(crate) fn destroy_shader_program(&mut self, id: ShaderProgramId) -> Result<()> {
+        if self.resources.programs.get(id).is_none() {
+            return Err(RenderError::InvalidShaderProgramId(id));
+        }
+        if self.program_is_referenced(id) {
+            return Err(RenderError::ShaderProgramStillReferenced(id));
+        }
+        let program = self
+            .resources
+            .programs
+            .remove(id)
+            .expect("program existence checked");
+        self.retirements.retire_program(program);
+        Ok(())
+    }
+
     pub(crate) fn destroy_texture(&mut self, id: TextureId) -> Result<()> {
         if self.resources.textures.get(id).is_none() {
             return Err(RenderError::InvalidTextureId(id));
@@ -302,6 +264,13 @@ impl GpuScene {
             .objects
             .iter()
             .any(|(_, object)| object.material_id() == id)
+    }
+
+    fn program_is_referenced(&self, id: ShaderProgramId) -> bool {
+        self.resources
+            .materials
+            .iter()
+            .any(|(_, material)| material.program_id() == id)
     }
 
     fn texture_is_referenced(&self, id: TextureId) -> bool {
@@ -352,12 +321,24 @@ impl GpuScene {
             .objects
             .iter()
             .map(|(_, object)| {
+                let material = self
+                    .resources
+                    .materials
+                    .get(object.material_id())
+                    .expect("object material must exist");
+                let program = self
+                    .resources
+                    .programs
+                    .get(material.program_id())
+                    .expect("material program must exist");
                 let mesh = self
                     .resources
                     .meshes
                     .get(object.mesh_id())
                     .expect("object mesh must exist");
                 DrawCommand {
+                    pipeline: program.pipeline(),
+                    pipeline_layout: program.pipeline_layout(),
                     vertex_buffer: mesh.vertex_buffer(),
                     index_buffer: mesh.index_buffer(),
                     index_count: mesh.index_count(),
@@ -369,8 +350,6 @@ impl GpuScene {
             command_buffer,
             base.swapchain_data.images[image_index],
             base.swapchain_data.image_views[image_index].view,
-            self.pipeline.handle(),
-            self.pipeline_layout.handle(),
             &draws,
         )
     }

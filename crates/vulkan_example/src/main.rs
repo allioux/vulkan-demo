@@ -15,7 +15,7 @@ use winit::{
     event_loop::{ControlFlow, EventLoop},
 };
 
-use vulkan_playground::{FrameStatus, RenderError, Renderer};
+use vulkan_playground::{FrameStatus, RenderError, Renderer, ShaderInterface};
 
 struct Application {
     renderer: Option<Renderer>,
@@ -77,21 +77,26 @@ impl Application {
         };
         let DemoAssets {
             config,
+            shaders,
             mesh,
             room_texture,
             checker_texture,
         } = assets;
         let frames_in_flight = config.frames_in_flight.get();
         let run_self_test = self.run_self_test;
-        let result = Renderer::new(window, config).and_then(|mut renderer| {
-            let objects = create_objects(&mut renderer, mesh, room_texture, checker_texture)?;
+        let result: Result<(Renderer, Demo)> = (|| {
+            let mut renderer = Renderer::new(window, config)?;
+            let program =
+                renderer.create_shader_program(shaders, ShaderInterface::TexturedMaterial)?;
+            let objects =
+                create_objects(&mut renderer, program, mesh, room_texture, checker_texture)?;
             let demo = Demo::new(objects);
             if run_self_test {
                 run_destruction_cycle(&mut renderer, &demo.camera, frames_in_flight)?;
                 println!("Vulkan destruction self-test passed");
             }
             Ok((renderer, demo))
-        });
+        })();
         match result {
             Ok((renderer, demo)) => {
                 self.renderer = Some(renderer);

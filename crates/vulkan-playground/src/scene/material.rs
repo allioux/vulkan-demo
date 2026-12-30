@@ -1,4 +1,4 @@
-use super::TextureId;
+use super::{ShaderProgramId, TextureId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Filter {
@@ -33,6 +33,7 @@ impl Default for SamplerDesc {
 
 #[derive(Debug)]
 pub struct MaterialDesc {
+    pub program: ShaderProgramId,
     pub base_color: TextureId,
     pub sampler: SamplerDesc,
 }

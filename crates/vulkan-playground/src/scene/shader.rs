@@ -4,15 +4,18 @@ use crate::error::{RenderError, Result};
 
 const SPIRV_HEADER_SIZE: usize = 5 * size_of::<u32>();
 
-/// Shaders for the initial canonical material pipeline.
+/// Shader-interface contract used to create a program and validate its modules.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ShaderInterface {
+    /// Position/color/texture-coordinate vertices, a three-mat4 uniform buffer,
+    /// and one combined image sampler for a textured material.
+    TexturedMaterial,
+}
+
+/// Vertex and fragment shaders for a shader program.
 ///
-/// Each module must have one entry point. Vertex inputs are position, color,
-/// and texture coordinates at locations 0, 1, and 2. The vertex stage uses a
-/// uniform buffer at set 0, binding 0; the fragment stage uses a combined image
-/// sampler at set 0, binding 1.
-///
-/// Reflection validates these interfaces against the canonical pipeline,
-/// including the three float mat4 uniform members and a non-arrayed 2D sampled image.
+/// The selected [`ShaderInterface`] defines the required entry points, vertex
+/// inputs, descriptor bindings, uniform layout, and sampled-image interface.
 #[derive(Debug)]
 pub struct ShaderSet {
     pub vertex: ShaderSource,

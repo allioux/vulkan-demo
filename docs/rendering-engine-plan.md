@@ -113,7 +113,11 @@ let shaders = ShaderSet {
     vertex: ShaderSource::new(vertex_spirv, "main"),
     fragment: ShaderSource::new(fragment_spirv, "main"),
 };
-let mut renderer = Renderer::new(window, RendererConfig::new(shaders))?;
+let mut renderer = Renderer::new(window, RendererConfig::new())?;
+let program = renderer.create_shader_program(
+    shaders,
+    ShaderInterface::TexturedMaterial,
+)?;
 let mesh = renderer.create_mesh(MeshData { vertices, indices })?;
 let texture = renderer.create_texture(TextureData {
     width,
@@ -122,6 +126,7 @@ let texture = renderer.create_texture(TextureData {
     pixels,
 })?;
 let material = renderer.create_material(MaterialDesc {
+    program,
     base_color: texture,
     sampler: SamplerDesc::default(),
 })?;
@@ -147,8 +152,8 @@ let status = renderer.render(&camera)?;
 Public building blocks are:
 
 - `Renderer` and `RendererConfig`.
-- `Camera`, `Transform`, `MeshData`, `Vertex`, `TextureData`, `TextureFormat`, `MaterialDesc`, `SamplerDesc`, `Filter`, `AddressMode`, `ObjectDesc`, `ShaderSet`, and `ShaderSource`.
-- Opaque generational `MeshId`, `TextureId`, `MaterialId`, and `ObjectId` values. Stale IDs cannot refer to newer resources, and a store-owner component prevents identical slot/generation pairs from different renderers from aliasing.
+- `Camera`, `Transform`, `MeshData`, `Vertex`, `TextureData`, `TextureFormat`, `MaterialDesc`, `SamplerDesc`, `Filter`, `AddressMode`, `ObjectDesc`, `ShaderSet`, `ShaderSource`, and `ShaderInterface`.
+- Opaque generational `MeshId`, `TextureId`, `ShaderProgramId`, `MaterialId`, and `ObjectId` values. Stale IDs cannot refer to newer resources, and a store-owner component prevents identical slot/generation pairs from different renderers from aliasing.
 - `RenderError`, with recoverable and fatal failures distinguished without downcasting.
 - `FrameStatus::{Presented, Suspended, Recreated}`.
 
@@ -381,6 +386,30 @@ Design decisions:
 
 Shader-interface validation is complete on Linux: 82 tests (80 library and 2 binary), formatting, locked all-target checks, strict Clippy, rustdoc with warnings denied, public-boundary and dependency-pin audits, and diff checks passed. Independent re-review confirmed the short-header guard, FFI ownership and count handling, column-major matrix check, and negative-test isolation; no important correctness or unsafe issues remain. Normal and `--self-test` runs on NVIDIA and lavapipe rendered both persistent objects, resized, and exited 0 without Vulkan validation or VMA diagnostics. Both self-tests printed `Vulkan destruction self-test passed`. macOS has not been rerun.
 
+#### Shader-program/material follow-up
+
+Tasks and status:
+
+- [x] Record the public API, pipeline ownership, and destruction design before implementation.
+- [x] Add `ShaderProgramId` and `ShaderInterface`, and remove renderer-wide shaders from `RendererConfig`.
+- [x] Add `Renderer::create_shader_program` and move shader-module, descriptor-layout, pipeline-layout, and pipeline ownership into `GpuProgram`.
+- [x] Make `MaterialDesc` reference a program and record each draw with its program's pipeline while preserving object order.
+- [x] Add program destruction with active-material checks and dependent-first deferred retirement.
+- [x] Migrate the demo and self-test, covering a shared program and two programs in one frame.
+- [x] Complete independent review and Linux runtime validation.
+
+Design decisions:
+
+- The initial public API is `create_shader_program(shaders, ShaderInterface::TexturedMaterial)`, returning a `ShaderProgramId`. `MaterialDesc` contains that ID alongside its texture and sampler. `RendererConfig` retains frame configuration only.
+- `ShaderInterface::TexturedMaterial` explicitly selects the existing canonical vertex, descriptor, UBO, and sampled-image layout. This establishes the per-program interface boundary without prematurely building a general shader framework. Additional interfaces will also require corresponding mesh and uniform abstractions.
+- Each program ID owns one `GpuProgram`. Materials sharing an ID share its shader modules, layouts, and pipeline under the current fixed vertex and render state. Separately created identical programs remain distinct; hash-based deduplication is deferred.
+- Draw commands carry their program's pipeline and pipeline layout. The backend binds a pipeline only when it changes between consecutive draws, preserving scene order rather than grouping draws by program. A global pipeline sort was considered and rejected because cross-pipeline order can affect blended output and depth writes; explicitly order-independent queues can be introduced later if profiling justifies them.
+- Active materials block program destruction. Objects, materials, and programs retire in dependent-first order, so a program retired after its last material remains alive until every submitted frame that can reference it has cleared.
+- The self-test creates a temporary second program from the existing shaders. Its temporary object therefore exercises two program pipelines in one submitted frame, followed by back-to-back object, material, and program destruction while that frame may still be in flight. A bounded helper retries `Recreated`, rejects `Suspended`, and requires `Presented` before retirement and for every post-retirement frame counted toward reclamation, so an arbitrary `Ok(FrameStatus)` cannot produce a false success.
+- As before, pipelines assume surface and depth formats remain compatible across swapchain recreation. Recreating format-dependent programs is separate future work.
+
+Shader-program/material validation is complete on Linux: 83 tests (81 library and 2 binary), formatting, locked all-target checks, strict Clippy, rustdoc with warnings denied, public-boundary and dependency-pin audits, and diff checks passed. Independent review identified that discarded `FrameStatus` values could let the self-test claim submission without a presented frame. The bounded `Presented` helper fixed that gap, and re-review found no important remaining issues. Final normal and `--self-test` runs on NVIDIA and lavapipe rendered both persistent objects, resized, and exited 0 without Vulkan validation or VMA diagnostics. The self-test covers invalid program creation, a shared persistent program, one P0→P0→P1 pipeline transition, active and stale program IDs, back-to-back retirement, and presented-frame reclamation. P0→P1→P0 interleaving, program-slot reuse while retirement is pending, and a genuinely empty scene remain optional additional coverage, not claimed runtime cases. macOS has not been rerun.
+
 ### Phase 4 — Introduce scene and frame abstractions
 
 Tasks:
@@ -426,7 +455,7 @@ Revisit these only when concrete library users demonstrate the need.
 
 ## Immediate next step
 
-Phase 3 is complete on Linux, including deferred destruction, batch upload, and canonical shader-interface validation. Start Phase 4 with the scene and frame abstractions. Rerun the normal demo and `--self-test` on Apple silicon with macOS 26+, a current Vulkan SDK, and KosmicKrisp when that environment is available; macOS remains the outstanding environmental validation gap.
+Phase 3 is preserved in local commit `6c5fd04`, and the shader-program/material follow-up is complete on Linux as a separate uncommitted checkpoint. Commit that refactor separately, then start Phase 4 with the scene and frame abstractions. Rerun the normal demo and `--self-test` on Apple silicon with macOS 26+, a current Vulkan SDK, and KosmicKrisp when that environment is available; macOS remains the outstanding environmental validation gap.
 
 ## Validation checklist for every phase
 

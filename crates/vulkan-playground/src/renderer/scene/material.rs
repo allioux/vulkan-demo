@@ -4,16 +4,18 @@ use ash::vk;
 
 use crate::backend::vulkan::{Base, objects::Sampler};
 use crate::error::{RenderError, Result, VkResultExt};
-use crate::scene::{AddressMode, Filter, SamplerDesc, TextureId};
+use crate::scene::{AddressMode, Filter, SamplerDesc, ShaderProgramId, TextureId};
 
 pub(crate) struct GpuMaterial {
     sampler: Arc<Sampler>,
+    program_id: ShaderProgramId,
     texture_id: TextureId,
 }
 
 impl GpuMaterial {
     pub(crate) fn new(
         base: &Base,
+        program_id: ShaderProgramId,
         texture_id: TextureId,
         sampler_desc: SamplerDesc,
     ) -> Result<Self> {
@@ -45,8 +47,13 @@ impl GpuMaterial {
         );
         Ok(Self {
             sampler,
+            program_id,
             texture_id,
         })
+    }
+
+    pub(crate) fn program_id(&self) -> ShaderProgramId {
+        self.program_id
     }
 
     pub(crate) fn texture_id(&self) -> TextureId {

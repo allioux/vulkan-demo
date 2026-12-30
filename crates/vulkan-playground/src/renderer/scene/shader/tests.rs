@@ -2,9 +2,9 @@ use std::ffi::CString;
 
 use shaderc::ShaderKind;
 
-use super::{ReflectionModule, validate_shader, validate_vertex_input_list};
+use super::{ReflectionModule, ShaderLayout, validate_shader, validate_vertex_input_list};
 use crate::error::{RenderError, Result};
-use crate::scene::{ShaderSource, ShaderStage};
+use crate::scene::{ShaderInterface, ShaderSource, ShaderStage};
 
 const VERTEX: &str = r#"#version 450
 
@@ -57,6 +57,10 @@ fn compile_fixture(
     (module, ShaderSource::new(code, "main"))
 }
 
+fn textured_layout() -> ShaderLayout {
+    ShaderLayout::new(ShaderInterface::TexturedMaterial)
+}
+
 fn validate_fixture_with_entry(
     source: &str,
     kind: ShaderKind,
@@ -65,7 +69,7 @@ fn validate_fixture_with_entry(
 ) -> Result<()> {
     let (module, source) = compile_fixture(source, kind, stage);
     let source = ShaderSource::new(source.code, entry_point);
-    validate_shader(&module, &source, stage).map(|_| ())
+    validate_shader(&module, &source, stage, &textured_layout()).map(|_| ())
 }
 
 fn validate_fixture(source: &str, kind: ShaderKind, stage: ShaderStage) -> Result<()> {
@@ -175,7 +179,11 @@ fn rejects_an_extra_unlocated_vertex_input() {
     unlocated.location = u32::MAX;
     inputs.push(unlocated);
 
-    assert_vertex_unsupported(validate_vertex_input_list(inputs));
+    let layout = textured_layout();
+    assert_vertex_unsupported(validate_vertex_input_list(
+        inputs,
+        &layout.vertex_attributes,
+    ));
 }
 
 #[test]
