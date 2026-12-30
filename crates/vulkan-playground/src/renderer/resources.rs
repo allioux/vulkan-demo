@@ -3,8 +3,8 @@ use std::sync::Arc;
 use ash::vk;
 
 use super::frame::create_handles;
-use crate::backend::vulkan::Base;
-use crate::backend::vulkan::objects::{
+use crate::backend::Base;
+use crate::backend::objects::{
     CommandBufferList, CommandPool, FenceList, SemaphoreList, ShaderModule,
 };
 use crate::error::{RenderError, Result, VkResultExt};

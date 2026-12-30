@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::{Base, objects::Sampler};
+use crate::backend::{Base, objects::Sampler};
 use crate::error::{RenderError, Result, VkResultExt};
 use crate::scene::{AddressMode, Filter, SamplerDesc, ShaderProgramId, TextureId};
 

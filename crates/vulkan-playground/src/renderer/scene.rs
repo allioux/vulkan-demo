@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::objects::CommandPool;
-use crate::backend::vulkan::{Base, DrawCommand};
+use crate::backend::objects::CommandPool;
+use crate::backend::{Base, DrawCommand};
 use crate::error::{RenderError, Result};
 use crate::renderer::store::ResourceStore;
 use crate::scene::{

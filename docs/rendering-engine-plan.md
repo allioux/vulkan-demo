@@ -13,7 +13,7 @@ The refactor should preserve the working Vulkan 1.4 renderer, including Linux an
 - `crates/vulkan-playground/src/renderer.rs` owns the public `Renderer`/`RendererConfig` API, common initialization, resource creation/destruction, frame submission/presentation, recreation, deferred reclamation, and shutdown. `crates/vulkan-playground/src/renderer/frame.rs` and `resources.rs` contain reusable frame state, status, recreation, and resource-creation policy.
 - `crates/vulkan-playground/src/scene.rs` and `crates/vulkan-playground/src/scene/` define engine-owned mesh, vertex, texture, sampler/material, shader, camera, transform, and object inputs, plus opaque `MeshId`, `TextureId`, `MaterialId`, and `ObjectId` values. They do not expose Vulkan or VMA types.
 - `crates/vulkan-playground/src/renderer/scene.rs` contains the private `GpuScene`, which coordinates stored `GpuObject`, `GpuMesh`, `GpuTexture`, and `GpuMaterial` resources and the canonical pipeline. Each object owns its transform, descriptor pool, and descriptor sets. `GpuScene` owns the shared per-flight-frame camera buffers, and each draw records its model as a 64-byte push constant. `Renderer::new` initializes the shared frame data, resources and objects are created explicitly, and `Renderer::render` takes only a camera.
-- `crates/vulkan-playground/src/lib.rs` re-exports the renderer, resource and object IDs, engine-owned input types, frame statuses, and typed errors. `crates/vulkan-playground/src/backend/vulkan/` contains the Vulkan implementation and RAII object wrappers as a private library module. The executable handles retryable recreation by matching `RenderError` directly.
+- `crates/vulkan-playground/src/lib.rs` re-exports the renderer, resource and object IDs, engine-owned input types, frame statuses, and typed errors. `crates/vulkan-playground/src/backend/` contains the Vulkan implementation and RAII object wrappers as a private library module. The executable handles retryable recreation by matching `RenderError` directly.
 - The executable's GLSL shaders compile into `OUT_DIR` and are embedded with `include_bytes!`; generated `.spv` files are absent from the source tree. Models and textures resolve from the executable crate's `CARGO_MANIFEST_DIR`, independently of the process working directory.
 - Initialization unwind and the single-time command lifecycle use RAII object wrappers with stage-level failure-injection coverage.
 - Swapchain recreation explicitly invalidates the old generation and retries; it does not preserve the old generation transactionally.
@@ -59,8 +59,8 @@ crates/
 │       │   ├── object.rs
 │       │   ├── shader.rs
 │       │   └── texture.rs
-│       └── backend/
-│           └── vulkan/     # Private Vulkan implementation
+│       ├── backend.rs # Private Vulkan implementation
+│       └── backend/  # Vulkan submodules and RAII object wrappers
 └── vulkan_example/         # Demonstration executable package
     ├── Cargo.toml
     ├── build.rs            # Demo shader compilation
@@ -183,7 +183,7 @@ Phase 0 is complete: Linux and physical macOS validation have passed.
 Tasks and status:
 
 - [x] Add `src/lib.rs` and a library target.
-- [x] Move `src/base/` behind a private `backend::vulkan` module.
+- [x] Move `src/base/` behind a private `backend` module.
 - [x] Move reusable renderer code out of `vulkan_example.rs` into `Renderer` and its frame/resource modules.
 - [x] Add `src/bin/vulkan_example.rs` for the executable.
 - [x] Expose only a minimal `Renderer` facade initially.

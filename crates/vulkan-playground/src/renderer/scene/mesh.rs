@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::{Base, buffer::Buffer, objects::CommandPool};
+use crate::backend::{Base, buffer::Buffer, objects::CommandPool};
 use crate::error::{RenderError, Result};
 use crate::scene::MeshData;
 

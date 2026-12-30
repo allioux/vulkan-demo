@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::Base;
-use crate::backend::vulkan::objects::{DescriptorPool, DescriptorSetLayout, DescriptorSetList};
+use crate::backend::Base;
+use crate::backend::objects::{DescriptorPool, DescriptorSetLayout, DescriptorSetList};
 use crate::error::{RenderError, Result, VkResultExt};
 use crate::scene::{MaterialId, MeshId, ObjectDesc, Transform};
 

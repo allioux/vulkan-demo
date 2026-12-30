@@ -2,10 +2,8 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::objects::{
-    DescriptorSetLayout, Pipeline, PipelineLayout, ShaderModule,
-};
-use crate::backend::vulkan::{Base, PipelineDescriptor};
+use crate::backend::objects::{DescriptorSetLayout, Pipeline, PipelineLayout, ShaderModule};
+use crate::backend::{Base, PipelineDescriptor};
 use crate::error::{RenderError, Result, VkResultExt};
 use crate::renderer::resources::create_shader_module;
 use crate::scene::{ShaderInterface, ShaderSet, ShaderStage};

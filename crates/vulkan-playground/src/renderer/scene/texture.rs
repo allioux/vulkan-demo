@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::{Base, Texture, TextureData, objects::CommandPool, upload_textures};
+use crate::backend::{Base, Texture, TextureData, objects::CommandPool, upload_textures};
 use crate::error::Result;
 use crate::scene::{TextureData as SceneTextureData, TextureFormat};
 

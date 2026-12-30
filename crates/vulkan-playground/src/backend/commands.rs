@@ -399,7 +399,7 @@ mod tests {
     fn persistently_unresolved_wait_aborts_before_freeing() {
         const CHILD_ENV: &str = "VULKAN_PLAYGROUND_TEST_UNRESOLVED_WAIT";
         const TEST_NAME: &str =
-            "backend::vulkan::commands::tests::persistently_unresolved_wait_aborts_before_freeing";
+            "backend::commands::tests::persistently_unresolved_wait_aborts_before_freeing";
 
         if std::env::var_os(CHILD_ENV).is_some() {
             let state = state();

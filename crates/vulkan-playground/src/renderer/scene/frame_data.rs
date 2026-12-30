@@ -3,8 +3,8 @@ use std::sync::Arc;
 use ash::vk;
 use nalgebra_glm::Mat4;
 
-use crate::backend::vulkan::Base;
-use crate::backend::vulkan::buffer::{Buffer, MappedBuffer};
+use crate::backend::Base;
+use crate::backend::buffer::{Buffer, MappedBuffer};
 use crate::error::Result;
 use crate::scene::Camera;
 

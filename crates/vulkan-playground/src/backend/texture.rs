@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::buffer::{Buffer, MappedBuffer};
-use crate::backend::vulkan::objects::CommandPool;
-use crate::backend::vulkan::{Base, Image, ImageDescriptor, ImageView, TransitionImageLayoutDesc};
+use crate::backend::buffer::{Buffer, MappedBuffer};
+use crate::backend::objects::CommandPool;
+use crate::backend::{Base, Image, ImageDescriptor, ImageView, TransitionImageLayoutDesc};
 use crate::error::{RenderError, Result, VkResultExt};
 
 /// Tightly packed 8-bit RGBA/BGRA texels for a two-dimensional image.

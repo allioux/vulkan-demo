@@ -4,8 +4,8 @@ use ash::vk;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
-use crate::backend::vulkan::objects::{CommandBufferList, CommandPool, FenceList, SemaphoreList};
-use crate::backend::vulkan::{Base, wait_allows_cleanup};
+use crate::backend::objects::{CommandBufferList, CommandPool, FenceList, SemaphoreList};
+use crate::backend::{Base, wait_allows_cleanup};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
 use crate::scene::{
     Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, ShaderInterface,
@@ -18,7 +18,7 @@ pub(crate) mod retirement;
 pub(crate) mod scene;
 pub(crate) mod store;
 
-pub use crate::backend::vulkan::{DeviceInfo, InstanceInfo, VulkanVersion};
+pub use crate::backend::{DeviceInfo, InstanceInfo, VulkanVersion};
 pub use frame::FrameStatus;
 use frame::{FrameState, complete_recreation, is_fatal_recreation_error, recreation_outcome};
 use resources::{
