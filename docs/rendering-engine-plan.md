@@ -450,7 +450,7 @@ Exit criteria:
 
 ### Phase 5 — Add the optional runtime and production polish
 
-**Status: not started.**
+**Status: deferred; superseded by the [game-driven FPS roadmap](game-driven-roadmap.md).**
 
 Tasks:
 
@@ -493,9 +493,9 @@ The following pending items are moved out of Phase 4 and deferred; they are not 
 
 Normal-demo redraw, resize, minimization/restoration, and manual close validation is reported complete. Broader automated and cross-platform coverage remains later work.
 
-## Current next step
+## Final checkpoint and roadmap status
 
-Phase 4 is complete and Phase 5 is next; no Phase 5 implementation has started. The completed Phase 4 vertical slice adds a flat CPU `Scene`/`NodeId`, ordered scene-to-GPU synchronization, explicit private frame phases, and a named forward pass. The demo updates CPU scene nodes, while the self-test covers direct-object and CPU-node removal, real stale-ID error/retry paths, immediate resource recreation with distinct IDs, and bounded normal scene updates. Focused fake-backend tests cover synchronization failure/retry, scene switching, empty scenes, invalid nodes, slot reuse, and transform updates; frame-policy tests cover presentation and poisoning transitions.
+The initial engine roadmap is closed. Optional Phase 5 ideas were not implemented and are superseded by the [game-driven FPS roadmap](game-driven-roadmap.md). New engine work is pulled by playable game milestones and reviewed as independent patches. The completed Phase 4 vertical slice adds a flat CPU `Scene`/`NodeId`, ordered scene-to-GPU synchronization, explicit private frame phases, and a named forward pass. The demo updates CPU scene nodes, while the self-test covers direct-object and CPU-node removal, real stale-ID error/retry paths, immediate resource recreation with distinct IDs, and bounded normal scene updates. Focused fake-backend tests cover synchronization failure/retry, scene switching, empty scenes, invalid nodes, slot reuse, and transform updates; frame-policy tests cover presentation and poisoning transitions.
 
 The expanded `--self-test`, including stale-ID retry, immediate resource recreation with distinct IDs, and normal scene updates, passed and exited 0 immediately after its bounded presented-frame checks on an Apple M4 Pro with macOS 27.3.1, Vulkan 1.4.370/KosmicKrisp, and the Khronos validation layer, printing `Vulkan self-test application shutdown complete`; captured output contained no Vulkan validation or VMA diagnostics. Incomplete self-test exits that return from `run_app` produce an error instead of printing success; automation should require both exit code 0 and the shutdown message, with an external timeout for zero-size startup or a hung driver. This remains a submission/destruction smoke test, not readback or physical-reclamation proof.
 
