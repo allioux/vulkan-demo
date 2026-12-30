@@ -168,6 +168,12 @@ impl Application {
         }
     }
 
+    fn request_redraw(&self) {
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+    }
+
     fn resize(&mut self, event_loop: &ActiveEventLoop, size: PhysicalSize<u32>) {
         if self.failure.is_some() {
             return;
@@ -176,7 +182,7 @@ impl Application {
         if self.renderer.is_none() {
             self.initialize(event_loop);
             if self.renderer.is_some() {
-                self.draw_frame(event_loop);
+                self.request_redraw();
                 return;
             }
         }
@@ -185,13 +191,10 @@ impl Application {
             Some(renderer) => renderer.resize(size),
             None => Ok(FrameStatus::Suspended),
         };
-        let result = match result {
-            Ok(FrameStatus::Recreated) => self.render_demo(),
-            Ok(status) => Ok(status),
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
-            self.handle_error(event_loop, "Failed to resize or draw", error);
+        match result {
+            Ok(FrameStatus::Recreated) => self.request_redraw(),
+            Ok(_) => {}
+            Err(error) => self.handle_error(event_loop, "Failed to resize", error),
         }
     }
 }
@@ -239,12 +242,15 @@ impl ApplicationHandler for Application {
             }
             | WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.resize(event_loop, size),
+            WindowEvent::RedrawRequested => self.draw_frame(event_loop),
             _ => (),
         }
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.draw_frame(event_loop);
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.failure.is_none() {
+            self.request_redraw();
+        }
     }
 }
 
