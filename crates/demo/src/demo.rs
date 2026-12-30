@@ -1,15 +1,16 @@
 use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use engine::{
-    Camera, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, NodeId, ObjectDesc,
-    RenderError, Renderer, RendererConfig, SamplerDesc, Scene, ShaderInterface, ShaderProgramId,
-    ShaderSet, ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
+    Camera, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, RenderError,
+    Renderer, RendererConfig, SamplerDesc, Scene, ShaderInterface, ShaderProgramId, ShaderSet,
+    ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
 };
 use eyre::{Result as EyreResult, eyre};
 use image::ImageReader;
-use nalgebra_glm::{Mat4, Vec3};
+use nalgebra_glm::Mat4;
+
+use crate::camera_controller::CameraController;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DemoError {
@@ -195,7 +196,7 @@ pub(crate) fn run_destruction_cycle(
     demo: &mut Demo,
     frames_in_flight: u32,
 ) -> EyreResult<()> {
-    let camera = demo.camera;
+    let camera = demo.controller.camera();
     assert!(renderer.create_textures(Vec::new())?.is_empty());
 
     let ShaderSet { fragment, .. } = demo_shaders();
@@ -291,8 +292,15 @@ pub(crate) fn run_destruction_cycle(
     expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
     expect_material_still_referenced(renderer.destroy_material(material), material);
 
-    // Submit another frame with the scene-bound node. Mesh and material checks prove
-    // the object's references; program and texture checks prove the material's.
+    let updated_desc = ObjectDesc {
+        transform: make_checker_transform(),
+        ..desc
+    };
+    *demo.scene.transform_mut(node).expect("node exists") = updated_desc.transform;
+    renderer.sync_scene(&demo.scene)?;
+
+    // Submit another frame with a live transform update. Mesh and material checks
+    // prove the object's references; program and texture checks prove the material's.
     render_presented(renderer, &camera)?;
     expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
     expect_material_still_referenced(renderer.destroy_material(material), material);
@@ -300,7 +308,7 @@ pub(crate) fn run_destruction_cycle(
     expect_texture_still_referenced(renderer.destroy_texture(texture), texture);
 
     // Removing the CPU node retires its GPU object through deferred destruction.
-    assert_eq!(demo.scene.remove_node(node), Some(desc));
+    assert_eq!(demo.scene.remove_node(node), Some(updated_desc));
     renderer.sync_scene(&demo.scene)?;
 
     // Retired objects do not block destruction of their dependencies. Retire the
@@ -346,7 +354,6 @@ pub(crate) fn run_destruction_cycle(
     renderer.destroy_mesh(recycled_mesh)?;
 
     for _ in 0..frames_in_flight {
-        demo.update_scene();
         renderer.sync_scene(&demo.scene)?;
         render_presented(renderer, &camera)?;
     }
@@ -354,54 +361,33 @@ pub(crate) fn run_destruction_cycle(
 }
 
 pub(crate) struct Demo {
-    pub camera: Camera,
+    pub(crate) controller: CameraController,
     scene: Scene,
-    room_node: NodeId,
-    started: Instant,
 }
 
 impl Demo {
     pub fn new(renderer: &mut Renderer, objects: DemoObjects) -> Result<Self, RenderError> {
         let mut scene = Scene::new();
-        let room_node = scene.add_node(objects.room);
+        scene.add_node(objects.room);
         scene.add_node(objects.checker);
         renderer.sync_scene(&scene)?;
 
+        let camera = Camera {
+            eye: [2.0, 2.0, 2.0],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            fov_y_radians: 45.0_f32.to_radians(),
+            near_plane: 0.1,
+            far_plane: 1000.0,
+        };
         Ok(Self {
-            camera: Camera {
-                eye: [2.0, 2.0, 2.0],
-                target: [0.0, 0.0, 0.0],
-                up: [0.0, 0.0, 1.0],
-                fov_y_radians: 45.0_f32.to_radians(),
-                near_plane: 0.1,
-                far_plane: 10.0,
-            },
+            controller: CameraController::new(camera),
             scene,
-            room_node,
-            started: Instant::now(),
         })
     }
 
     pub fn scene(&self) -> &Scene {
         &self.scene
-    }
-
-    pub fn update_scene(&mut self) {
-        let transform = self.transform();
-        *self
-            .scene
-            .transform_mut(self.room_node)
-            .expect("room node must exist") = transform;
-    }
-
-    fn transform(&self) -> Transform {
-        let elapsed = self.started.elapsed();
-        let model = nalgebra_glm::rotate(
-            &Mat4::identity(),
-            90.0_f32.to_radians() * elapsed.as_millis() as f32 / 1000.0,
-            &Vec3::z(),
-        );
-        transform_from_matrix(&model)
     }
 }
 

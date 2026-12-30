@@ -1,22 +1,21 @@
+mod camera_controller;
 mod demo;
 mod retry;
 
 use std::sync::Arc;
 use std::time::Instant;
 
+use camera_controller::ControlKey;
 use demo::{Demo, DemoAssets, create_object_descs, run_destruction_cycle};
 use eyre::{Report, Result, WrapErr};
 use retry::RetryState;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{KeyEvent, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{Key, NamedKey};
-use winit::window::Window;
-use winit::{
-    event,
-    event_loop::{ControlFlow, EventLoop},
-};
+use winit::event_loop::{ControlFlow, EventLoop};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::window::{CursorGrabMode, Window};
 
 use engine::{FrameStatus, RenderError, Renderer, ShaderInterface};
 
@@ -36,6 +35,22 @@ fn ensure_self_test_completed(run_self_test: bool, completed: bool) -> Result<()
     }
 }
 
+fn control_key(event: &KeyEvent) -> Option<ControlKey> {
+    let PhysicalKey::Code(code) = event.physical_key else {
+        return None;
+    };
+    match code {
+        KeyCode::KeyW => Some(ControlKey::Forward),
+        KeyCode::KeyS => Some(ControlKey::Backward),
+        KeyCode::KeyA => Some(ControlKey::Left),
+        KeyCode::KeyD => Some(ControlKey::Right),
+        KeyCode::KeyE => Some(ControlKey::Up),
+        KeyCode::KeyQ => Some(ControlKey::Down),
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => Some(ControlKey::Speed),
+        _ => None,
+    }
+}
+
 struct Application {
     renderer: Option<Renderer>,
     demo: Option<Demo>,
@@ -45,6 +60,8 @@ struct Application {
     self_test_completed: bool,
     retry: RetryState,
     suspended: bool,
+    last_frame: Instant,
+    cursor_grabbed: bool,
 }
 
 impl Application {
@@ -58,6 +75,61 @@ impl Application {
             self_test_completed: false,
             retry: RetryState::default(),
             suspended: false,
+            last_frame: Instant::now(),
+            cursor_grabbed: false,
+        }
+    }
+
+    fn capture_cursor(&mut self) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let result = window
+            .set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+        match result {
+            Ok(()) => {
+                self.cursor_grabbed = true;
+                window.set_cursor_visible(false);
+            }
+            Err(error) => eprintln!("Failed to capture the cursor: {error}"),
+        }
+    }
+
+    fn release_cursor(&mut self) {
+        if self.cursor_grabbed
+            && let Some(window) = self.window.as_ref()
+            && let Err(error) = window.set_cursor_grab(CursorGrabMode::None)
+        {
+            eprintln!("Failed to release the cursor: {error}");
+        }
+        self.cursor_grabbed = false;
+        if let Some(window) = self.window.as_ref() {
+            window.set_cursor_visible(true);
+        }
+        if let Some(demo) = self.demo.as_mut() {
+            demo.controller.clear_input();
+        }
+    }
+
+    fn keyboard_input(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
+        if event.state == ElementState::Pressed
+            && !event.repeat
+            && matches!(&event.logical_key, Key::Named(NamedKey::Escape))
+        {
+            if self.cursor_grabbed {
+                self.release_cursor();
+            } else {
+                event_loop.exit();
+            }
+            return;
+        }
+
+        if let Some(key) = control_key(event)
+            && let Some(demo) = self.demo.as_mut()
+        {
+            demo.controller
+                .set_key(key, event.state == ElementState::Pressed);
         }
     }
 
@@ -197,12 +269,15 @@ impl Application {
     }
 
     fn render_demo(&mut self) -> std::result::Result<FrameStatus, RenderError> {
+        let now = Instant::now();
+        let delta = now.duration_since(self.last_frame);
+        self.last_frame = now;
         let (Some(renderer), Some(demo)) = (self.renderer.as_mut(), self.demo.as_mut()) else {
             return Ok(FrameStatus::Suspended);
         };
-        demo.update_scene();
+        demo.controller.update(delta);
         renderer.sync_scene(demo.scene())?;
-        renderer.render(&demo.camera)
+        renderer.render(&demo.controller.camera())
     }
 
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -283,7 +358,10 @@ impl ApplicationHandler for Application {
                 return;
             }
         };
-        window.set_cursor_visible(false);
+        if !self.run_self_test {
+            println!("Controls: WASD move, Q/E down/up, Shift for speed.");
+            println!("Click to capture the mouse; Esc releases it, then Esc again exits.");
+        }
         self.window = Some(window);
         self.initialize(event_loop);
     }
@@ -292,21 +370,43 @@ impl ApplicationHandler for Application {
         &mut self,
         event_loop: &ActiveEventLoop,
         _window_id: winit::window::WindowId,
-        event: event::WindowEvent,
+        event: WindowEvent,
     ) {
         match event {
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        logical_key: Key::Named(NamedKey::Escape),
-                        ..
-                    },
-                ..
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.keyboard_input(event_loop, &event);
             }
-            | WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if !self.cursor_grabbed {
+                    self.capture_cursor();
+                }
+            }
+            WindowEvent::Focused(false) => self.release_cursor(),
+            WindowEvent::CloseRequested => {
+                self.release_cursor();
+                event_loop.exit();
+            }
             WindowEvent::Resized(size) => self.resize(event_loop, size),
             WindowEvent::RedrawRequested => self.draw_frame(event_loop),
             _ => (),
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && self.cursor_grabbed
+            && let Some(demo) = self.demo.as_mut()
+        {
+            demo.controller.add_mouse_delta(delta);
         }
     }
 

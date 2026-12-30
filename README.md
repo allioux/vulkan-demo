@@ -3,7 +3,7 @@
 A Vulkan 1.4 rendering engine in Rust, with a small demo and a free-camera map
 viewer project.
 
-![A rotating viking room.](/images/viking_room.gif)
+![Viking-room demo.](/images/viking_room.gif)
 
 ## Requirements
 
@@ -17,6 +17,9 @@ viewer project.
 cargo run -p demo
 cargo run -p demo -- --self-test
 ```
+
+WASD moves, Q/E moves down/up, and Shift increases speed. Click to capture
+the mouse; Escape releases it, and a second Escape exits.
 
 The self-test is a resource and scene smoke test, not a rendering-correctness
 proof. Use an external timeout when automating it.

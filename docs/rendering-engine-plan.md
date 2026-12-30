@@ -15,9 +15,10 @@ fallback, resize handling, and validation-clean shutdown.
   `crates/engine` for the reusable library and `crates/demo` for the
   demonstration executable. The executable depends on the library by path, and
   each package declares only its own direct dependencies.
-- `crates/demo/src/main.rs` owns `winit`, window creation, and application
-  lifecycle. `crates/demo/src/demo.rs` owns Viking-room asset loading, demo
-  shader selection, camera setup, two-object composition, and rotation policy.
+- `crates/demo/src/main.rs` owns `winit`, window creation, input, and
+  application lifecycle. `crates/demo/src/camera_controller.rs` owns the
+  free-camera controller. `crates/demo/src/demo.rs` owns Viking-room asset
+  loading, demo shader selection, camera setup, and two-object composition.
   Both objects share one mesh but have independent materials, textures, and
   transforms; the second texture is a generated checkerboard. The executable
   crate also owns the demo assets and shader build script.
@@ -120,8 +121,9 @@ crates/
     ├── Cargo.toml
     ├── build.rs            # Demo shader compilation
     ├── src/
-    │   ├── main.rs         # Event loop and application lifecycle
-    │   └── demo.rs         # Assets, composition, camera, and rotation
+    │   ├── main.rs         # Event loop, input, and lifecycle
+    │   ├── camera_controller.rs # Free-camera controller
+    │   └── demo.rs         # Assets, composition, and camera setup
     ├── models/
     ├── shaders/
     └── textures/
@@ -157,8 +159,8 @@ cargo run -p demo -- --self-test
 - `EventLoop`, `Window`, and `ApplicationHandler` initially.
 - Demo assets and shader selection.
 - Scene composition.
-- Camera movement and rotating-model behavior.
-- Keyboard input and demo-specific error presentation.
+- Free-camera movement, mouse-look, and keyboard input.
+- Demo-specific error presentation.
 
 ## Public API boundary
 

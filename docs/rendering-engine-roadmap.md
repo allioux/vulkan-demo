@@ -1,6 +1,6 @@
 # Rendering-engine-first roadmap
 
-**Status: R0 complete; R1 not started**
+**Status: R0 and R1 complete; R2 is next**
 
 Build a static map importer and a noclip free-camera viewer before adding game
 logic or collisions. The viewer should become explorable quickly and drive
@@ -105,17 +105,25 @@ runtime machinery.
 
 ### R1 — Free camera on the existing scene
 
-- Add WASD, relative mouse-look, vertical movement, and a speed modifier to the
-  Viking-room demo.
-- Use pointer capture with a confined-cursor fallback where required.
-- Clamp pitch and frame time, clear pressed keys on focus loss, and release
-  capture appropriately.
-- Choose near and far planes suitable for both the demo and future maps.
-- Unit-test controller math, including pitch limits and large frame deltas.
+**Result: complete**
 
-**Exit criteria:** a user can explore the existing scene immediately, focus
-loss cannot leave movement or look input stuck, and the original self-test
-still passes.
+- WASD moves, Q/E moves down/up, and Shift increases speed. Click captures
+  the mouse for relative mouse-look; Escape releases it, then exits on a
+  second press.
+- Pointer capture tries locked mode first and falls back to confined mode.
+- Pitch and frame time are clamped. Focus loss and cursor release clear all
+  pressed keys and pending look input.
+- The camera uses near and far planes of 0.1 and 1000.0. Controller tests
+  cover movement math, pitch limits, and large frame deltas.
+
+**Verification:** 158 tests, formatting, locked all-target checks, strict
+Clippy, rustdoc, and diff checks pass. Native Wayland input tests on NVIDIA
+verified movement, mouse-look, capture release, focus-loss clearing, resize,
+and clean Escape shutdown. The original self-test passes with synchronization
+validation and no captured Vulkan errors.
+
+**Limits:** the confined-cursor fallback and macOS/KosmicKrisp were not
+runtime-tested. Lavapipe was not run.
 
 ### R2 — Restricted static glTF import
 
@@ -254,8 +262,8 @@ requirement.
 
 ## 6. First implementation patches
 
-1. **Free camera on the existing Viking room.** Add controller math tests and
-   the input/focus behavior listed in R1.
+1. **Free camera on the existing Viking room — complete.** R1 added the
+   controller, input/focus behavior, and runtime validation described above.
 2. **Restricted glTF import into the viewer.** Use a small asymmetric map and
    typed import failures to verify axes, scale, winding, UVs, and materials.
 3. **Rendering essentials and import performance.** Add mipmaps and measure
