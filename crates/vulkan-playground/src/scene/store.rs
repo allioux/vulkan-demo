@@ -100,7 +100,6 @@ impl<I: ResourceId, T> ResourceStore<I, T> {
         Some(value)
     }
 
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.slots
             .iter()

@@ -2,7 +2,7 @@ mod demo;
 
 use std::sync::Arc;
 
-use demo::{Demo, DemoAssets, create_objects, run_destruction_cycle};
+use demo::{Demo, DemoAssets, create_object_descs, run_destruction_cycle};
 use eyre::{Report, Result, WrapErr};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -25,12 +25,21 @@ fn joined_or_none(values: &[String]) -> String {
     }
 }
 
+fn ensure_self_test_completed(run_self_test: bool, completed: bool) -> Result<()> {
+    if run_self_test && !completed {
+        Err(eyre::eyre!("Vulkan self-test did not complete"))
+    } else {
+        Ok(())
+    }
+}
+
 struct Application {
     renderer: Option<Renderer>,
     demo: Option<Demo>,
     window: Option<Arc<Window>>,
     failure: Option<Report>,
     run_self_test: bool,
+    self_test_completed: bool,
 }
 
 impl Application {
@@ -41,6 +50,7 @@ impl Application {
             window: None,
             failure: None,
             run_self_test,
+            self_test_completed: false,
         }
     }
 
@@ -129,10 +139,10 @@ impl Application {
             let program =
                 renderer.create_shader_program(shaders, ShaderInterface::TexturedMaterial)?;
             let objects =
-                create_objects(&mut renderer, program, mesh, room_texture, checker_texture)?;
-            let demo = Demo::new(objects);
+                create_object_descs(&mut renderer, program, mesh, room_texture, checker_texture)?;
+            let mut demo = Demo::new(&mut renderer, objects)?;
             if run_self_test {
-                run_destruction_cycle(&mut renderer, &demo.camera, frames_in_flight)?;
+                run_destruction_cycle(&mut renderer, &mut demo, frames_in_flight)?;
                 println!("Vulkan destruction self-test passed");
             }
             Ok((renderer, demo))
@@ -141,19 +151,22 @@ impl Application {
             Ok((renderer, demo)) => {
                 self.renderer = Some(renderer);
                 self.demo = Some(demo);
+                if self.run_self_test {
+                    // The destruction cycle already completed its bounded presented-frame checks.
+                    self.self_test_completed = true;
+                    event_loop.exit();
+                }
             }
             Err(error) => self.fail(event_loop, "Failed to initialize Vulkan", error),
         }
     }
 
     fn render_demo(&mut self) -> std::result::Result<FrameStatus, RenderError> {
-        let (Some(renderer), Some(demo)) = (self.renderer.as_mut(), self.demo.as_ref()) else {
+        let (Some(renderer), Some(demo)) = (self.renderer.as_mut(), self.demo.as_mut()) else {
             return Ok(FrameStatus::Suspended);
         };
-        let room_transform = demo.transform();
-        let checker_transform = demo.checker_transform();
-        renderer.set_object_transform(demo.room_object, room_transform)?;
-        renderer.set_object_transform(demo.checker_object, checker_transform)?;
+        demo.update_scene();
+        renderer.sync_scene(demo.scene())?;
         renderer.render(&demo.camera)
     }
 
@@ -263,8 +276,28 @@ fn main() -> Result<()> {
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop.run_app(&mut app).wrap_err("Event loop failed")?;
 
-    if let Some(error) = app.failure {
+    let run_self_test = app.run_self_test;
+    let self_test_completed = app.self_test_completed;
+    let failure = app.failure.take();
+    drop(app);
+    if let Some(error) = failure {
         return Err(error);
     }
+    ensure_self_test_completed(run_self_test, self_test_completed)?;
+    if run_self_test {
+        println!("Vulkan self-test application shutdown complete");
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_self_test_completed;
+
+    #[test]
+    fn self_test_completion_is_required_only_in_self_test_mode() {
+        assert!(ensure_self_test_completed(false, false).is_ok());
+        assert!(ensure_self_test_completed(true, false).is_err());
+        assert!(ensure_self_test_completed(true, true).is_ok());
+    }
 }

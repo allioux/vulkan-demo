@@ -8,23 +8,40 @@ use crate::backend::objects::{CommandBufferList, CommandPool, FenceList, Semapho
 use crate::backend::{Base, wait_allows_cleanup};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
 use crate::scene::{
-    Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, ShaderInterface,
-    ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
+    Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, Scene,
+    ShaderInterface, ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
 };
 
 pub(crate) mod frame;
 pub(crate) mod resources;
 pub(crate) mod retirement;
 pub(crate) mod scene;
-pub(crate) mod store;
 
 pub use crate::backend::{DeviceInfo, InstanceInfo, VulkanVersion};
 pub use frame::FrameStatus;
-use frame::{FrameState, complete_recreation, is_fatal_recreation_error, recreation_outcome};
+use frame::{
+    FrameState, PresentAction, complete_recreation, is_fatal_recreation_error, present_action,
+    recreation_outcome,
+};
 use resources::{
     create_command_resources, create_frame_synchronization, create_render_finished_semaphores,
 };
 use scene::GpuScene;
+
+fn is_transient_reclaim_error(error: &RenderError) -> bool {
+    // A poisoned renderer cannot be recovered by retrying reclamation.
+    !matches!(error, RenderError::RendererFailed) && !is_fatal_recreation_error(error)
+}
+
+struct PreparedFrame {
+    frame_index: usize,
+    camera_uniform: scene::CameraUniform,
+}
+
+enum AcquiredFrame {
+    Image { image_index: u32, suboptimal: bool },
+    Status(FrameStatus),
+}
 
 /// Renderer-wide configuration.
 #[derive(Debug)]
@@ -131,7 +148,7 @@ impl Renderer {
     /// Leaves the queues intact on temporary errors, so a later call can retry.
     fn reclaim_if_possible(&mut self) -> Result<()> {
         match self.reclaim_completed_slots() {
-            Err(error) if !is_fatal_recreation_error(&error) => Ok(()),
+            Err(error) if is_transient_reclaim_error(&error) => Ok(()),
             result => result,
         }
     }
@@ -226,22 +243,70 @@ impl Renderer {
         self.scene.destroy_mesh(id)
     }
 
-    pub fn render(&mut self, camera: &Camera) -> std::result::Result<FrameStatus, RenderError> {
-        self.render_scene(camera)
+    /// Synchronizes CPU scene nodes with their GPU objects in scene order.
+    ///
+    /// Transform changes update existing objects in place, and removed nodes are retired through
+    /// the normal deferred-destruction path. Mesh and material assignments are fixed for a node's
+    /// lifetime; remove and re-add a node to change them. Objects created directly with
+    /// [`Renderer::create_object`] are not managed by this method. Direct objects keep their
+    /// relative slot order, but their order relative to scene-bound objects is history-dependent
+    /// when slots are reused; use one creation path consistently when mixed ordering matters.
+    ///
+    /// Only one CPU scene is tracked at a time. Synchronizing a different scene processes
+    /// removals first, so old scene objects can be retired even if a later upsert fails. Dropping
+    /// a [`Scene`] does not itself retire GPU objects; synchronize an empty scene when desired.
+    ///
+    /// Removals are processed before upserts; upserts follow scene order. The first failed upsert
+    /// stops later upserts. Completed changes are retained and a later call can retry, but a
+    /// permanently invalid node must be removed before later nodes can make progress; re-add it
+    /// with valid IDs if it is still needed.
+    /// Transient reclamation errors are ignored so a suspended renderer can retry; fatal errors
+    /// and an unusable renderer are still returned.
+    pub fn sync_scene(&mut self, scene: &Scene) -> std::result::Result<(), RenderError> {
+        // Reclaiming old slots is not a prerequisite for applying scene changes. Match the
+        // suspended render path so temporary reclamation failures remain retryable.
+        self.reclaim_if_possible()?;
+        self.scene.sync_scene(&self.base, scene)
     }
 
-    fn render_scene(&mut self, camera: &Camera) -> Result<FrameStatus> {
+    pub fn render(&mut self, camera: &Camera) -> std::result::Result<FrameStatus, RenderError> {
+        self.render_frame(camera)
+    }
+
+    fn render_frame(&mut self, camera: &Camera) -> Result<FrameStatus> {
+        let Some(prepared) = self.prepare_frame(camera)? else {
+            return Ok(FrameStatus::Suspended);
+        };
+        let (image_index, acquire_suboptimal) = match self.acquire_frame(prepared.frame_index)? {
+            AcquiredFrame::Image {
+                image_index,
+                suboptimal,
+            } => (image_index, suboptimal),
+            AcquiredFrame::Status(status) => return Ok(status),
+        };
+
+        self.record_frame(&prepared, image_index)?;
+        self.submit_and_present(&prepared, image_index, acquire_suboptimal)
+    }
+
+    fn prepare_frame(&mut self, camera: &Camera) -> Result<Option<PreparedFrame>> {
         self.frame.ensure_usable()?;
         let Some(frame_index) = self.frame.frame_index() else {
             self.reclaim_if_possible()?;
-            return Ok(FrameStatus::Suspended);
+            return Ok(None);
         };
 
         let extent = self.base.device_data.surface_extent;
         let camera_uniform = self
             .scene
             .camera_uniform(camera, extent.width as f32 / extent.height as f32)?;
+        Ok(Some(PreparedFrame {
+            frame_index,
+            camera_uniform,
+        }))
+    }
 
+    fn acquire_frame(&mut self, frame_index: usize) -> Result<AcquiredFrame> {
         let device = &self.base.device_data.device;
         unsafe {
             device
@@ -273,85 +338,92 @@ impl Renderer {
                 );
 
             match acquire_image_result {
-                Ok((image_index, acquire_suboptimal)) => {
+                Ok((image_index, suboptimal)) => {
                     self.frame.begin_frame();
-
-                    self.scene.record(
-                        &self.base,
-                        self.command_buffers[frame_index],
-                        image_index as usize,
-                        frame_index,
-                    )?;
-                    self.scene
-                        .update_camera_uniform(&camera_uniform, frame_index)?;
-
-                    let render_finished_semaphore =
-                        self.render_finished_semaphores[image_index as usize];
-                    let signal_semaphores = [render_finished_semaphore];
-                    let wait_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
-                        .semaphore(self.image_available_semaphores[frame_index])
-                        .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
-                    let command_buffer_infos = [vk::CommandBufferSubmitInfo::default()
-                        .command_buffer(self.command_buffers[frame_index])];
-                    let signal_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
-                        .semaphore(render_finished_semaphore)
-                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-
-                    let submit_info = vk::SubmitInfo2::default()
-                        .wait_semaphore_infos(&wait_semaphore_infos)
-                        .command_buffer_infos(&command_buffer_infos)
-                        .signal_semaphore_infos(&signal_semaphore_infos);
-
-                    // Reset only once there is work to submit that will signal the fence.
-                    device
-                        .reset_fences(std::slice::from_ref(&self.in_flight_fences[frame_index]))
-                        .map_vk(RenderError::ResetFences)?;
-
-                    device
-                        .queue_submit2(
-                            self.base.present_queue,
-                            &[submit_info],
-                            self.in_flight_fences[frame_index],
-                        )
-                        .map_vk(RenderError::SubmitQueue)?;
-
-                    let present_info = vk::PresentInfoKHR::default()
-                        .wait_semaphores(&signal_semaphores)
-                        .swapchains(std::slice::from_ref(&self.base.swapchain_data.swapchain))
-                        .image_indices(std::slice::from_ref(&image_index));
-
-                    let queue_present_result = self
-                        .base
-                        .swapchain_data
-                        .swapchain_extension
-                        .queue_present(self.base.present_queue, &present_info);
-
-                    match queue_present_result {
-                        Ok(present_suboptimal) => {
-                            self.frame.complete_frame();
-                            if acquire_suboptimal || present_suboptimal {
-                                return self.recreate_swapchain(self.frame.window_size);
-                            }
-                        }
-                        Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-                            self.frame.complete_frame();
-                            return self.recreate_swapchain(self.frame.window_size);
-                        }
-                        Err(err) => {
-                            return Err(RenderError::PresentQueue(VulkanError::new(err)));
-                        }
-                    }
+                    Ok(AcquiredFrame::Image {
+                        image_index,
+                        suboptimal,
+                    })
                 }
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
-                    return self.recreate_swapchain(self.frame.window_size);
-                }
-                Err(err) => {
-                    return Err(RenderError::AcquireNextImage(VulkanError::new(err)));
-                }
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => self
+                    .recreate_swapchain(self.frame.window_size)
+                    .map(AcquiredFrame::Status),
+                Err(err) => Err(RenderError::AcquireNextImage(VulkanError::new(err))),
             }
+        }
+    }
 
-            self.frame.advance();
-            Ok(FrameStatus::Presented)
+    fn record_frame(&mut self, prepared: &PreparedFrame, image_index: u32) -> Result<()> {
+        self.scene.record_forward_pass(
+            &self.base,
+            self.command_buffers[prepared.frame_index],
+            image_index as usize,
+            prepared.frame_index,
+        )?;
+        self.scene
+            .update_camera_uniform(&prepared.camera_uniform, prepared.frame_index)
+    }
+
+    fn submit_and_present(
+        &mut self,
+        prepared: &PreparedFrame,
+        image_index: u32,
+        acquire_suboptimal: bool,
+    ) -> Result<FrameStatus> {
+        let frame_index = prepared.frame_index;
+        let device = &self.base.device_data.device;
+        unsafe {
+            let render_finished_semaphore = self.render_finished_semaphores[image_index as usize];
+            let signal_semaphores = [render_finished_semaphore];
+            let wait_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(self.image_available_semaphores[frame_index])
+                .stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)];
+            let command_buffer_infos = [vk::CommandBufferSubmitInfo::default()
+                .command_buffer(self.command_buffers[frame_index])];
+            let signal_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(render_finished_semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+
+            let submit_info = vk::SubmitInfo2::default()
+                .wait_semaphore_infos(&wait_semaphore_infos)
+                .command_buffer_infos(&command_buffer_infos)
+                .signal_semaphore_infos(&signal_semaphore_infos);
+
+            // Reset only once there is work to submit that will signal the fence.
+            device
+                .reset_fences(std::slice::from_ref(&self.in_flight_fences[frame_index]))
+                .map_vk(RenderError::ResetFences)?;
+
+            device
+                .queue_submit2(
+                    self.base.present_queue,
+                    &[submit_info],
+                    self.in_flight_fences[frame_index],
+                )
+                .map_vk(RenderError::SubmitQueue)?;
+
+            let present_info = vk::PresentInfoKHR::default()
+                .wait_semaphores(&signal_semaphores)
+                .swapchains(std::slice::from_ref(&self.base.swapchain_data.swapchain))
+                .image_indices(std::slice::from_ref(&image_index));
+
+            let queue_present_result = self
+                .base
+                .swapchain_data
+                .swapchain_extension
+                .queue_present(self.base.present_queue, &present_info);
+
+            match present_action(acquire_suboptimal, queue_present_result) {
+                Ok(PresentAction::Presented) => {
+                    self.frame.complete_presented();
+                    Ok(FrameStatus::Presented)
+                }
+                Ok(PresentAction::Recreate) => {
+                    self.frame.complete_frame();
+                    self.recreate_swapchain(self.frame.window_size)
+                }
+                Err(err) => Err(RenderError::PresentQueue(VulkanError::new(err))),
+            }
         }
     }
 
@@ -411,5 +483,30 @@ impl Drop for Renderer {
             // Do not unwind fields while pending work may still reference them.
             std::process::abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ash::vk;
+
+    use super::is_transient_reclaim_error;
+    use crate::error::{RenderError, VulkanError};
+
+    #[test]
+    fn reclaim_retries_transient_errors_without_ignoring_renderer_poisoning() {
+        for error in [
+            RenderError::GetFrameFenceStatus(VulkanError::new(
+                vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+            )),
+            RenderError::ResetCommandBuffer(VulkanError::new(vk::Result::ERROR_OUT_OF_HOST_MEMORY)),
+        ] {
+            assert!(is_transient_reclaim_error(&error));
+        }
+
+        assert!(!is_transient_reclaim_error(&RenderError::RendererFailed));
+        assert!(!is_transient_reclaim_error(
+            &RenderError::GetFrameFenceStatus(VulkanError::new(vk::Result::ERROR_DEVICE_LOST),)
+        ));
     }
 }

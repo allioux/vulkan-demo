@@ -11,8 +11,8 @@ The refactor should preserve the working Vulkan 1.4 renderer, including Linux an
 - The root manifest is a virtual Cargo workspace with two packages: `crates/vulkan-playground` for the reusable library and `crates/vulkan_example` for the demonstration executable. The executable depends on the library by path, and each package declares only its own direct dependencies.
 - `crates/vulkan_example/src/main.rs` owns `winit`, window creation, and application lifecycle. `crates/vulkan_example/src/demo.rs` owns Viking-room asset loading, demo shader selection, camera setup, two-object composition, and rotation policy. Both objects share one mesh but have independent materials, textures, and transforms; the second texture is a generated checkerboard. The executable crate also owns the demo assets and shader build script.
 - `crates/vulkan-playground/src/renderer.rs` owns the public `Renderer`/`RendererConfig` API, common initialization, resource creation/destruction, frame submission/presentation, recreation, deferred reclamation, and shutdown. `crates/vulkan-playground/src/renderer/frame.rs` and `resources.rs` contain reusable frame state, status, recreation, and resource-creation policy.
-- `crates/vulkan-playground/src/scene.rs` and `crates/vulkan-playground/src/scene/` define engine-owned mesh, vertex, texture, sampler/material, shader, camera, transform, and object inputs, plus opaque `MeshId`, `TextureId`, `MaterialId`, and `ObjectId` values. They do not expose Vulkan or VMA types.
-- `crates/vulkan-playground/src/renderer/scene.rs` contains the private `GpuScene`, which coordinates stored `GpuObject`, `GpuMesh`, `GpuTexture`, and `GpuMaterial` resources and the canonical pipeline. Each object owns its transform, descriptor pool, and descriptor sets. `GpuScene` owns the shared per-flight-frame camera buffers, and each draw records its model as a 64-byte push constant. `Renderer::new` initializes the shared frame data, resources and objects are created explicitly, and `Renderer::render` takes only a camera.
+- `crates/vulkan-playground/src/scene.rs` and `crates/vulkan-playground/src/scene/` define engine-owned mesh, vertex, texture, sampler/material, shader, camera, transform, and object inputs, the CPU-owned `Scene`/`NodeId` model, plus opaque `MeshId`, `TextureId`, `MaterialId`, `ObjectId`, and `NodeId` values. They do not expose Vulkan or VMA types.
+- `crates/vulkan-playground/src/renderer/scene.rs` contains the private `GpuScene`, which coordinates stored `GpuObject`, `GpuMesh`, `GpuTexture`, and `GpuMaterial` resources and the canonical pipeline. Each object owns its transform, descriptor pool, and descriptor sets. `GpuScene` owns the shared per-flight-frame camera buffers, and each draw records its model as a 64-byte push constant. `renderer/scene/sync.rs` reconciles the CPU scene with private GPU objects and preserves deterministic draw order. `Renderer::new` initializes the shared frame data, resources and objects are created explicitly, and `Renderer::render` takes only a camera.
 - `crates/vulkan-playground/src/lib.rs` re-exports the renderer, resource and object IDs, engine-owned input types, frame statuses, and typed errors. `crates/vulkan-playground/src/backend/` contains the Vulkan implementation and RAII object wrappers as a private library module. The executable handles retryable recreation by matching `RenderError` directly.
 - The executable's GLSL shaders compile into `OUT_DIR` and are embedded with `include_bytes!`; generated `.spv` files are absent from the source tree. Models and textures resolve from the executable crate's `CARGO_MANIFEST_DIR`, independently of the process working directory.
 - Initialization unwind and the single-time command lifecycle use RAII object wrappers with stage-level failure-injection coverage.
@@ -25,7 +25,7 @@ The refactor should preserve the working Vulkan 1.4 renderer, including Linux an
 2. **Keep the Vulkan backend private.** Do not expose `ash`, `vk-mem`, raw Vulkan handles, `Base`, or `DeviceData` through the public API, and do not declare backend dependencies in the executable package.
 3. **Keep the executable responsible for the event loop initially.** The library owns rendering; the example owns window creation, input, demo assets, and scene composition. An optional engine-owned runtime can be added later.
 4. **Use engine-owned public data types.** Public APIs should use types such as `TextureFormat`, `Extent2D`, and `Extent3D`, not `vk::Format` or `vk::Extent3D`.
-5. **Use typed errors and frame statuses.** Library failures use operation-specific `thiserror` variants, while `vulkan_example` uses `eyre` only for reporting. Frame and resize calls return `FrameStatus`; higher-level scene and frame abstractions remain a later phase.
+5. **Use typed errors and frame statuses.** Library failures use operation-specific `thiserror` variants, while `vulkan_example` uses `eyre` only for reporting. Frame and resize calls return `FrameStatus`; Phase 4 introduces a flat CPU `Scene` and explicit private frame phases without adding a general render graph.
 6. **Avoid premature abstraction.** Do not introduce a multi-backend trait, ECS, bindless renderer, or general render graph before real examples require them.
 
 ## Target layout
@@ -42,22 +42,24 @@ crates/
 │       │   ├── frame.rs    # Frame state, statuses, and recreation
 │       │   ├── resources.rs # Shared command/shader/synchronization creation
 │       │   ├── retirement.rs # Failure-atomic per-slot deferred reclamation
-│       │   ├── scene.rs    # Private GPU scene and multi-object recording
-│       │   ├── scene/
-│       │   │   ├── material.rs
-│       │   │   ├── mesh.rs
-│       │   │   ├── object.rs
-│       │   │   ├── retirement.rs # Scene-resource retirement queues
-│       │   │   └── texture.rs
-│       │   └── store.rs    # Private generational resource storage
-│       ├── scene.rs        # Public engine-owned inputs and opaque IDs
+│       │   ├── scene.rs    # Private GPU scene, synchronization, and recording
+│       │   └── scene/
+│       │       ├── material.rs
+│       │       ├── mesh.rs
+│       │       ├── object.rs
+│       │       ├── retirement.rs # Scene-resource retirement queues
+│       │       ├── sync.rs # CPU-scene reconciliation and draw ordering
+│       │       └── texture.rs
+│       ├── scene.rs        # Public scene inputs, CPU Scene, and opaque IDs
 │       ├── scene/
 │       │   ├── camera.rs
+│       │   ├── graph.rs    # CPU-owned flat scene and node mutation
 │       │   ├── id.rs
 │       │   ├── material.rs
 │       │   ├── mesh.rs
 │       │   ├── object.rs
 │       │   ├── shader.rs
+│       │   ├── store.rs    # Shared generational resource storage
 │       │   └── texture.rs
 │       ├── backend.rs # Private Vulkan implementation
 │       └── backend/  # Vulkan submodules and RAII object wrappers
@@ -149,11 +151,13 @@ let status = renderer.render(&camera)?;
 
 `Renderer::create_textures` uploads a `Vec<TextureData>` in one batch and returns IDs in input order. Empty input returns an empty vector. `create_texture` remains as a one-item compatibility wrapper.
 
+For CPU scene updates, add `ObjectDesc` values with `Scene::add_node`, call `renderer.sync_scene(&scene)`, mutate transforms through `Scene::transform_mut`, and synchronize again before `renderer.render(&camera)`. Direct objects keep their relative slot order, but mixed direct/scene order is history-dependent under slot reuse; use one creation path consistently when ordering matters.
+
 Public building blocks are:
 
 - `Renderer` and `RendererConfig`.
-- `Camera`, `Transform`, `MeshData`, `Vertex`, `TextureData`, `TextureFormat`, `MaterialDesc`, `SamplerDesc`, `Filter`, `AddressMode`, `ObjectDesc`, `ShaderSet`, `ShaderSource`, and `ShaderInterface`.
-- Opaque generational `MeshId`, `TextureId`, `ShaderProgramId`, `MaterialId`, and `ObjectId` values. Stale IDs cannot refer to newer resources, and a store-owner component prevents identical slot/generation pairs from different renderers from aliasing.
+- `Camera`, `Transform`, `MeshData`, `Vertex`, `TextureData`, `TextureFormat`, `MaterialDesc`, `SamplerDesc`, `Filter`, `AddressMode`, `ObjectDesc`, `Scene`, `ShaderSet`, `ShaderSource`, and `ShaderInterface`.
+- Opaque generational `MeshId`, `TextureId`, `ShaderProgramId`, `MaterialId`, `ObjectId`, and `NodeId` values. Stale IDs cannot refer to newer resources, and a store-owner component prevents identical slot/generation pairs from different stores from aliasing.
 - `RenderError`, with recoverable and fatal failures distinguished without downcasting.
 - `FrameStatus::{Presented, Suspended, Recreated}`.
 
@@ -472,7 +476,9 @@ Revisit these only when concrete library users demonstrate the need.
 
 ## Immediate next step
 
-Phase 3 and the shader-program/material refactor are committed through `2bc8ce1`. SPIR-V reflection modernization, model push constants, and the expanded Vulkan device logging are the current uncommitted checkpoint; independent, static, Claude, and final-worktree NVIDIA validation are complete. Phase 4 with the scene and frame abstractions remains future work and was not started. Lavapipe was intentionally skipped for this pass. Rerun the normal demo and `--self-test` on Apple silicon with macOS 26+, a current Vulkan SDK, and KosmicKrisp when that environment is available; macOS remains the outstanding environmental validation gap.
+Phase 3 and the shader-program/material refactor are complete. Phase 4 is in progress. The first vertical slice adds a flat CPU `Scene`/`NodeId`, ordered scene-to-GPU synchronization, explicit private frame phases, and a named forward pass. The demo updates CPU scene nodes, while the self-test covers both direct-object and CPU-node removal. Focused fake-backend tests cover synchronization failure/retry, scene switching, empty scenes, invalid nodes, slot reuse, and transform updates; frame-policy tests cover presentation and poisoning transitions.
+
+Remaining Phase 4 work includes completing camera and CPU mesh/material ownership in the scene abstraction, adding GPU readback and broader runtime coverage, and defining additional pass boundaries only when multiple passes justify them. Readback was assessed and deferred to avoid new swapchain transfer usage, image-to-buffer copies, mapped reads, layout transitions, and public renderer API infrastructure. Full Vulkan call-sequence failure injection and the internal changed-mesh/material replacement branch remain coverage gaps. The known quadratic `SceneSync` construction cost remains deferred. Device loss during the final `Renderer::drop` wait is cleanup-safe but is not propagated to the demo's exit status. Phase 5 has not started. The integrated direct-plus-scene `--self-test` passed and exited 0 immediately after its bounded presented-frame checks on an Apple M4 Pro with macOS 27.3.1, Vulkan 1.4.370/KosmicKrisp, and the Khronos validation layer, printing `Vulkan self-test application shutdown complete`; captured output contained no Vulkan validation or VMA diagnostics. Incomplete self-test exits that return from `run_app` produce an error instead of printing success; automation should require both exit code 0 and the shutdown message, with an external timeout for zero-size startup or a hung driver. This remains a submission/destruction smoke test, not readback or physical-reclamation proof. Normal-demo redraw, resize, minimization/restoration, and manual close still need runtime validation.
 
 ## Validation checklist for every phase
 

@@ -14,6 +14,32 @@ pub enum FrameStatus {
     Recreated,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PresentAction {
+    Presented,
+    Recreate,
+}
+
+/// Classifies presentation without changing frame state or calling Vulkan.
+pub(crate) fn present_action(
+    acquire_suboptimal: bool,
+    result: std::result::Result<bool, vk::Result>,
+) -> std::result::Result<PresentAction, vk::Result> {
+    match result {
+        Ok(present_suboptimal) => {
+            if acquire_suboptimal || present_suboptimal {
+                Ok(PresentAction::Recreate)
+            } else {
+                Ok(PresentAction::Presented)
+            }
+        }
+        Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => {
+            Ok(PresentAction::Recreate)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// CPU-side frame state shared by renderer implementations.
 #[derive(Debug)]
 pub(crate) struct FrameState {
@@ -58,6 +84,11 @@ impl FrameState {
 
     pub fn complete_frame(&mut self) {
         self.frame_incomplete = false;
+    }
+
+    pub fn complete_presented(&mut self) {
+        self.complete_frame();
+        self.advance();
     }
 
     pub fn advance(&mut self) {
@@ -121,8 +152,8 @@ mod tests {
     use ash::vk;
 
     use super::{
-        FrameState, FrameStatus, complete_recreation, create_handles, is_fatal_recreation_error,
-        recreation_outcome,
+        FrameState, FrameStatus, PresentAction, complete_recreation, create_handles,
+        is_fatal_recreation_error, present_action, recreation_outcome,
     };
     use crate::error::{RenderError, Result, VulkanError};
     use winit::dpi::PhysicalSize;
@@ -313,6 +344,65 @@ mod tests {
         frame.begin_frame();
         frame.complete_frame();
         assert!(frame.ensure_usable().is_ok());
+    }
+
+    #[test]
+    fn presented_frame_completion_clears_poison_and_advances() {
+        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
+        frame.begin_frame();
+        frame.complete_presented();
+        assert!(frame.ensure_usable().is_ok());
+        assert_eq!(frame.current_frame, 1);
+
+        frame.begin_frame();
+        frame.complete_presented();
+        assert!(frame.ensure_usable().is_ok());
+        assert_eq!(frame.current_frame, 0);
+    }
+
+    #[test]
+    fn present_action_preserves_present_recreate_and_error_policy() {
+        assert_eq!(
+            present_action(false, Ok(false)),
+            Ok(PresentAction::Presented)
+        );
+        assert_eq!(present_action(true, Ok(false)), Ok(PresentAction::Recreate));
+        assert_eq!(present_action(false, Ok(true)), Ok(PresentAction::Recreate));
+        assert_eq!(
+            present_action(false, Err(vk::Result::ERROR_OUT_OF_DATE_KHR)),
+            Ok(PresentAction::Recreate)
+        );
+        assert_eq!(
+            present_action(false, Err(vk::Result::SUBOPTIMAL_KHR)),
+            Ok(PresentAction::Recreate)
+        );
+        assert_eq!(
+            present_action(false, Err(vk::Result::ERROR_UNKNOWN)),
+            Err(vk::Result::ERROR_UNKNOWN)
+        );
+    }
+
+    #[test]
+    fn pre_acquisition_recreation_failure_does_not_poison() {
+        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
+        let result = Err(vulkan_error(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+        frame.finish_recreation(&result);
+
+        assert!(frame.is_suspended);
+        assert!(frame.ensure_usable().is_ok());
+        assert_eq!(frame.current_frame, 0);
+    }
+
+    #[test]
+    fn successful_recreation_completes_without_advancing() {
+        let mut frame = FrameState::new(PhysicalSize::new(800, 600), 2);
+        frame.begin_frame();
+        frame.complete_frame();
+        frame.finish_recreation(&Ok(FrameStatus::Recreated));
+
+        assert!(!frame.is_suspended);
+        assert!(frame.ensure_usable().is_ok());
+        assert_eq!(frame.current_frame, 0);
     }
 
     #[test]

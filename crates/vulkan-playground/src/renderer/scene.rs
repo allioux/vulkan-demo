@@ -5,10 +5,10 @@ use ash::vk;
 use crate::backend::objects::CommandPool;
 use crate::backend::{Base, DrawCommand};
 use crate::error::{RenderError, Result};
-use crate::renderer::store::ResourceStore;
+use crate::scene::store::ResourceStore;
 use crate::scene::{
-    Camera, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, SamplerDesc, ShaderInterface,
-    ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
+    Camera, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, SamplerDesc, Scene,
+    ShaderInterface, ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
 };
 
 mod frame_data;
@@ -18,14 +18,17 @@ mod object;
 mod program;
 mod retirement;
 mod shader;
+mod sync;
 mod texture;
 
-use frame_data::{CameraBuffers, CameraUniform};
+use frame_data::CameraBuffers;
+pub(crate) use frame_data::CameraUniform;
 use material::GpuMaterial;
 use mesh::GpuMesh;
 use object::GpuObject;
 use program::GpuProgram;
 use retirement::Retirements;
+use sync::{SceneOps, SceneSync, sync_scene as synchronize_scene};
 use texture::GpuTexture;
 
 struct GpuResources {
@@ -50,13 +53,109 @@ impl GpuResources {
     }
 }
 
+// These resource operations deliberately leave SceneSync untouched. The direct API wrappers and
+// the synchronization driver each update draw-order tracking after the operation succeeds.
+fn create_object_untracked(
+    resources: &mut GpuResources,
+    camera_buffers: &CameraBuffers,
+    in_flight_frames: u32,
+    base: &Base,
+    desc: ObjectDesc,
+) -> Result<ObjectId> {
+    resources
+        .meshes
+        .get(desc.mesh)
+        .ok_or(RenderError::InvalidMeshId(desc.mesh))?;
+    let material = resources
+        .materials
+        .get(desc.material)
+        .ok_or(RenderError::InvalidMaterialId(desc.material))?;
+    let program_id = material.program_id();
+    let program = resources
+        .programs
+        .get(program_id)
+        .ok_or(RenderError::InvalidShaderProgramId(program_id))?;
+    let texture_id = material.texture_id();
+    let texture = resources
+        .textures
+        .get(texture_id)
+        .ok_or(RenderError::InvalidTextureId(texture_id))?;
+    let object = GpuObject::new(
+        base,
+        program.descriptor_set_layout(),
+        camera_buffers,
+        desc,
+        material,
+        texture,
+        in_flight_frames,
+    )?;
+    Ok(resources.objects.insert(object))
+}
+
+fn set_object_transform_untracked(
+    resources: &mut GpuResources,
+    id: ObjectId,
+    transform: Transform,
+) -> Result<()> {
+    let object = resources
+        .objects
+        .get_mut(id)
+        .ok_or(RenderError::InvalidObjectId(id))?;
+    object.set_transform(transform);
+    Ok(())
+}
+
+fn destroy_object_untracked(
+    resources: &mut GpuResources,
+    retirements: &mut Retirements,
+    id: ObjectId,
+) -> Result<()> {
+    let object = resources
+        .objects
+        .remove(id)
+        .ok_or(RenderError::InvalidObjectId(id))?;
+    retirements.retire_object(object);
+    Ok(())
+}
+
 pub(crate) struct GpuScene {
     in_flight_frames: u32,
     // Retired objects can reference active dependencies, so they drop first.
     retirements: Retirements,
+    sync: SceneSync,
     resources: GpuResources,
     // Active and retired descriptor sets reference these buffers, so they drop last.
     camera_buffers: CameraBuffers,
+}
+
+struct GpuSceneOps<'a> {
+    base: &'a Base,
+    resources: &'a mut GpuResources,
+    retirements: &'a mut Retirements,
+    camera_buffers: &'a CameraBuffers,
+    in_flight_frames: u32,
+}
+
+impl SceneOps for GpuSceneOps<'_> {
+    type Error = RenderError;
+
+    fn create_object(&mut self, desc: ObjectDesc) -> Result<ObjectId> {
+        create_object_untracked(
+            &mut *self.resources,
+            self.camera_buffers,
+            self.in_flight_frames,
+            self.base,
+            desc,
+        )
+    }
+
+    fn destroy_object(&mut self, id: ObjectId) -> Result<()> {
+        destroy_object_untracked(&mut *self.resources, &mut *self.retirements, id)
+    }
+
+    fn set_object_transform(&mut self, id: ObjectId, transform: Transform) -> Result<()> {
+        set_object_transform_untracked(&mut *self.resources, id, transform)
+    }
 }
 
 impl GpuScene {
@@ -64,6 +163,7 @@ impl GpuScene {
         Ok(Self {
             in_flight_frames,
             retirements: Retirements::new(in_flight_frames),
+            sync: SceneSync::new(),
             resources: GpuResources::empty(),
             camera_buffers: CameraBuffers::new(base, in_flight_frames)?,
         })
@@ -135,37 +235,15 @@ impl GpuScene {
     }
 
     pub(crate) fn create_object(&mut self, base: &Base, desc: ObjectDesc) -> Result<ObjectId> {
-        self.resources
-            .meshes
-            .get(desc.mesh)
-            .ok_or(RenderError::InvalidMeshId(desc.mesh))?;
-        let material = self
-            .resources
-            .materials
-            .get(desc.material)
-            .ok_or(RenderError::InvalidMaterialId(desc.material))?;
-        let program_id = material.program_id();
-        let program = self
-            .resources
-            .programs
-            .get(program_id)
-            .ok_or(RenderError::InvalidShaderProgramId(program_id))?;
-        let texture_id = material.texture_id();
-        let texture = self
-            .resources
-            .textures
-            .get(texture_id)
-            .ok_or(RenderError::InvalidTextureId(texture_id))?;
-        let object = GpuObject::new(
-            base,
-            program.descriptor_set_layout(),
+        let id = create_object_untracked(
+            &mut self.resources,
             &self.camera_buffers,
-            desc,
-            material,
-            texture,
             self.in_flight_frames,
+            base,
+            desc,
         )?;
-        Ok(self.resources.objects.insert(object))
+        self.sync.track_object(id);
+        Ok(id)
     }
 
     pub(crate) fn set_object_transform(
@@ -173,23 +251,31 @@ impl GpuScene {
         id: ObjectId,
         transform: Transform,
     ) -> Result<()> {
-        let object = self
-            .resources
-            .objects
-            .get_mut(id)
-            .ok_or(RenderError::InvalidObjectId(id))?;
-        object.set_transform(transform);
-        Ok(())
+        set_object_transform_untracked(&mut self.resources, id, transform)
     }
 
     pub(crate) fn destroy_object(&mut self, id: ObjectId) -> Result<()> {
-        let object = self
-            .resources
-            .objects
-            .remove(id)
-            .ok_or(RenderError::InvalidObjectId(id))?;
-        self.retirements.retire_object(object);
+        destroy_object_untracked(&mut self.resources, &mut self.retirements, id)?;
+        self.sync.untrack_object(id);
         Ok(())
+    }
+
+    pub(crate) fn sync_scene(&mut self, base: &Base, scene: &Scene) -> Result<()> {
+        let GpuScene {
+            in_flight_frames,
+            retirements,
+            sync,
+            resources,
+            camera_buffers,
+        } = self;
+        let mut ops = GpuSceneOps {
+            base,
+            resources,
+            retirements,
+            camera_buffers,
+            in_flight_frames: *in_flight_frames,
+        };
+        synchronize_scene(&mut ops, sync, scene)
     }
 
     pub(crate) fn destroy_material(&mut self, id: MaterialId) -> Result<()> {
@@ -296,18 +382,16 @@ impl GpuScene {
         CameraUniform::new(camera, aspect_ratio)
     }
 
-    pub(crate) fn record(
-        &self,
-        base: &Base,
-        command_buffer: vk::CommandBuffer,
-        image_index: usize,
-        frame_index: usize,
-    ) -> Result<()> {
-        let draws: Vec<_> = self
-            .resources
-            .objects
+    fn collect_forward_draws(&self, frame_index: usize) -> Vec<DrawCommand> {
+        self.sync
+            .object_order()
             .iter()
-            .map(|(_, object)| {
+            .map(|id| {
+                let object = self
+                    .resources
+                    .objects
+                    .get(*id)
+                    .expect("ordered object must exist");
                 let material = self
                     .resources
                     .materials
@@ -333,7 +417,18 @@ impl GpuScene {
                     descriptor_set: object.descriptor_set(frame_index),
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    /// Records the engine's single forward pass into an acquired swapchain image.
+    pub(crate) fn record_forward_pass(
+        &self,
+        base: &Base,
+        command_buffer: vk::CommandBuffer,
+        image_index: usize,
+        frame_index: usize,
+    ) -> Result<()> {
+        let draws = self.collect_forward_draws(frame_index);
         base.record_command_buffer(
             command_buffer,
             base.swapchain_data.images[image_index],

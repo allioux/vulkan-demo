@@ -1,14 +1,17 @@
 mod camera;
+mod graph;
 mod id;
 mod material;
 mod mesh;
 mod object;
 mod shader;
+pub(crate) mod store;
 mod texture;
 
 pub use camera::{Camera, Transform};
+pub use graph::Scene;
 pub(crate) use id::ResourceId;
-pub use id::{MaterialId, MeshId, ObjectId, ShaderProgramId, TextureId};
+pub use id::{MaterialId, MeshId, NodeId, ObjectId, ShaderProgramId, TextureId};
 pub use material::{AddressMode, Filter, MaterialDesc, SamplerDesc};
 pub use mesh::{MeshData, Vertex};
 pub use object::ObjectDesc;

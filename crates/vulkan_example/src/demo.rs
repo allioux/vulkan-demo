@@ -6,8 +6,8 @@ use eyre::{Result as EyreResult, eyre};
 use image::ImageReader;
 use nalgebra_glm::{Mat4, Vec3};
 use vulkan_playground::{
-    Camera, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId,
-    RenderError, Renderer, RendererConfig, SamplerDesc, ShaderInterface, ShaderProgramId,
+    Camera, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, NodeId, ObjectDesc,
+    RenderError, Renderer, RendererConfig, SamplerDesc, Scene, ShaderInterface, ShaderProgramId,
     ShaderSet, ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
 };
 
@@ -38,8 +38,8 @@ pub(crate) struct DemoAssets {
 }
 
 pub(crate) struct DemoObjects {
-    pub room: ObjectId,
-    pub checker: ObjectId,
+    pub room: ObjectDesc,
+    pub checker: ObjectDesc,
 }
 
 fn asset_path(relative_path: &str) -> PathBuf {
@@ -75,7 +75,7 @@ impl DemoAssets {
     }
 }
 
-pub(crate) fn create_objects(
+pub(crate) fn create_object_descs(
     renderer: &mut Renderer,
     program: ShaderProgramId,
     mesh: MeshData,
@@ -98,16 +98,16 @@ pub(crate) fn create_objects(
         sampler: SamplerDesc::default(),
     })?;
 
-    let room = renderer.create_object(ObjectDesc {
+    let room = ObjectDesc {
         mesh,
         material: room_material,
         transform: transform_from_matrix(&Mat4::identity()),
-    })?;
-    let checker = renderer.create_object(ObjectDesc {
+    };
+    let checker = ObjectDesc {
         mesh,
         material: checker_material,
         transform: make_checker_transform(),
-    })?;
+    };
     Ok(DemoObjects { room, checker })
 }
 
@@ -174,9 +174,10 @@ fn render_slots(renderer: &mut Renderer, camera: &Camera, count: u32) -> EyreRes
 
 pub(crate) fn run_destruction_cycle(
     renderer: &mut Renderer,
-    camera: &Camera,
+    demo: &mut Demo,
     frames_in_flight: u32,
 ) -> EyreResult<()> {
+    let camera = demo.camera;
     assert!(renderer.create_textures(Vec::new())?.is_empty());
 
     let ShaderSet { fragment, .. } = demo_shaders();
@@ -201,30 +202,49 @@ pub(crate) fn run_destruction_cycle(
         base_color: texture,
         sampler: SamplerDesc::default(),
     })?;
-    let object = renderer.create_object(ObjectDesc {
+    let desc = ObjectDesc {
         mesh,
         material,
         transform: transform_from_matrix(&Mat4::identity()),
-    })?;
+    };
+    // Exercise the direct API first, then reuse the same description through CPU scene sync.
+    let direct_object = renderer.create_object(desc)?;
+    render_presented(renderer, &camera)?;
+    expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
+    expect_material_still_referenced(renderer.destroy_material(material), material);
+    expect_shader_program_still_referenced(renderer.destroy_shader_program(program), program);
+    expect_texture_still_referenced(renderer.destroy_texture(texture), texture);
+    renderer.destroy_object(direct_object)?;
+    assert!(matches!(
+        renderer.destroy_object(direct_object),
+        Err(RenderError::InvalidObjectId(actual)) if actual == direct_object
+    ));
 
-    // Record, submit, and present the temporary object before retiring it.
-    render_presented(renderer, camera)?;
+    let node = demo.scene.add_node(desc);
+    renderer.sync_scene(&demo.scene)?;
+
+    // Submit another frame with the scene-bound node and check its active references.
+    render_presented(renderer, &camera)?;
     expect_mesh_still_referenced(renderer.destroy_mesh(mesh), mesh);
     expect_material_still_referenced(renderer.destroy_material(material), material);
     expect_shader_program_still_referenced(renderer.destroy_shader_program(program), program);
     expect_texture_still_referenced(renderer.destroy_texture(texture), texture);
 
-    // Retired dependents do not block destruction. Retire the whole hierarchy
-    // back to back while the submitted frame may still reference its GPU values.
-    renderer.destroy_object(object)?;
+    // Removing the CPU node retires its GPU object through deferred destruction.
+    assert_eq!(demo.scene.remove_node(node), Some(desc));
+    renderer.sync_scene(&demo.scene)?;
+
+    // Retired objects do not block destruction of their dependencies. Retire the
+    // whole hierarchy back to back while the submitted frame may still reference it.
     renderer.destroy_material(material)?;
     renderer.destroy_shader_program(program)?;
     renderer.destroy_texture(texture)?;
     renderer.destroy_mesh(mesh)?;
 
+    assert!(demo.scene.remove_node(node).is_none());
     assert!(matches!(
-        renderer.destroy_object(object),
-        Err(RenderError::InvalidObjectId(actual)) if actual == object
+        renderer.destroy_material(material),
+        Err(RenderError::InvalidMaterialId(actual)) if actual == material
     ));
     assert!(matches!(
         renderer.destroy_shader_program(program),
@@ -234,22 +254,30 @@ pub(crate) fn run_destruction_cycle(
         renderer.destroy_texture(texture),
         Err(RenderError::InvalidTextureId(actual)) if actual == texture
     ));
+    assert!(matches!(
+        renderer.destroy_mesh(mesh),
+        Err(RenderError::InvalidMeshId(actual)) if actual == mesh
+    ));
 
-    render_slots(renderer, camera, frames_in_flight)?;
+    render_slots(renderer, &camera, frames_in_flight)?;
     Ok(())
 }
 
 pub(crate) struct Demo {
     pub camera: Camera,
-    pub room_object: ObjectId,
-    pub checker_object: ObjectId,
-    checker_transform: Transform,
+    scene: Scene,
+    room_node: NodeId,
     started: Instant,
 }
 
 impl Demo {
-    pub fn new(objects: DemoObjects) -> Self {
-        Self {
+    pub fn new(renderer: &mut Renderer, objects: DemoObjects) -> Result<Self, RenderError> {
+        let mut scene = Scene::new();
+        let room_node = scene.add_node(objects.room);
+        scene.add_node(objects.checker);
+        renderer.sync_scene(&scene)?;
+
+        Ok(Self {
             camera: Camera {
                 eye: [2.0, 2.0, 2.0],
                 target: [0.0, 0.0, 0.0],
@@ -258,14 +286,25 @@ impl Demo {
                 near_plane: 0.1,
                 far_plane: 10.0,
             },
-            room_object: objects.room,
-            checker_object: objects.checker,
-            checker_transform: make_checker_transform(),
+            scene,
+            room_node,
             started: Instant::now(),
-        }
+        })
     }
 
-    pub fn transform(&self) -> Transform {
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    pub fn update_scene(&mut self) {
+        let transform = self.transform();
+        *self
+            .scene
+            .transform_mut(self.room_node)
+            .expect("room node must exist") = transform;
+    }
+
+    fn transform(&self) -> Transform {
         let elapsed = self.started.elapsed();
         let model = nalgebra_glm::rotate(
             &Mat4::identity(),
@@ -273,10 +312,6 @@ impl Demo {
             &Vec3::z(),
         );
         transform_from_matrix(&model)
-    }
-
-    pub fn checker_transform(&self) -> Transform {
-        self.checker_transform
     }
 }
 
