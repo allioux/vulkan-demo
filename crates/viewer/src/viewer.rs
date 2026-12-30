@@ -84,10 +84,10 @@ impl Viewer {
         renderer.sync_scene(&scene)?;
 
         let camera = Camera {
-            eye: [6.0, -8.0, 6.0],
-            target: [0.0, 0.0, 1.0],
+            eye: [0.0, -5.5, 2.4],
+            target: [0.0, 1.5, 1.5],
             up: [0.0, 0.0, 1.0],
-            fov_y_radians: 45.0_f32.to_radians(),
+            fov_y_radians: 55.0_f32.to_radians(),
             near_plane: 0.1,
             far_plane: 1000.0,
         };

@@ -16,10 +16,11 @@ viewer.
 
 ```sh
 cargo run -p viewer
-cargo run -p viewer -- /path/to/map.gltf
+cargo run -p viewer -- /path/to/map.glb
 ```
 
-The default is an original asymmetric glTF test map. WASD moves, Q/E moves
+The default is a space-station control room built from Kenney's CC0 Space
+Station Kit; see `crates/viewer/assets/ASSETS.md`. WASD moves, Q/E moves
 down/up, and Shift increases speed. Click to capture the mouse; Escape releases
 it, and a second Escape exits.
 

@@ -75,6 +75,18 @@ fn loads_asymmetric_map_and_default_resources() {
 }
 
 #[test]
+fn loads_default_station_glb() {
+    let map = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/station.glb")).unwrap();
+    assert_eq!(map.textures.len(), 2);
+    assert_eq!(map.materials.len(), 2);
+    assert_eq!(map.meshes.len(), 44);
+    assert_eq!(map.instances.len(), 119);
+    assert_eq!(map.materials[1].base_color_texture, 1);
+    assert_eq!(map.materials[1].sampler.min_filter, Filter::Nearest);
+    assert_eq!(map.materials[1].sampler.mag_filter, Filter::Nearest);
+}
+
+#[test]
 fn preserves_uvs_and_generates_missing_indices() {
     let map = map();
     let floor = &map.meshes[0];

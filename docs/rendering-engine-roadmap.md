@@ -158,17 +158,23 @@ targets, MASK/BLEND, and required extensions are rejected explicitly. The
 original test asset provenance is recorded in
 [`crates/viewer/assets/ASSETS.md`](../crates/viewer/assets/ASSETS.md).
 
-**Verification:** 173 tests, formatting, locked all-target checks, strict
+The viewer now defaults to `station.glb`, a properly licensed industrial
+control room assembled from Kenney's CC0 Space Station Kit. Its 98 placements
+share 44 meshes, and a regression test loads the actual default asset. The
+original asymmetric map remains unchanged as an importer fixture.
+
+**Verification:** 174 tests, formatting, locked all-target checks, strict
 Clippy, rustdoc, Markdown links, and diff checks pass. The NVIDIA demo
 destruction self-test passes with synchronization validation. Native Wayland
 interaction tests covered movement, mouse-look, capture release, focus-loss
-clearing, resize, and clean shutdown. The final binary also passed a
-post-review render/resize/close smoke test, and screenshots were visually
-inspected. Invalid paths exit 1 with actionable errors.
+clearing, resize, and clean shutdown. The station GLB also passed portrait and
+landscape render/resize/close runs on NVIDIA with synchronization validation;
+its screenshots were visually inspected. Invalid paths exit 1 with actionable
+errors.
 
 **Limits:** back-face culling remains disabled and mirrored-node winding is not
 yet validated. Optional extensions are ignored, including texture transforms
-when they are not required. GLB input, the confined-cursor fallback, and
+when they are not required. The confined-cursor fallback and
 macOS/KosmicKrisp were not runtime-tested. Lavapipe was not run.
 
 ### R3 — Rendering essentials and import performance

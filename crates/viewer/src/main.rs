@@ -50,9 +50,9 @@ fn map_path() -> Result<PathBuf> {
     let path = arguments
         .next()
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/test_map.gltf"));
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/station.glb"));
     if arguments.next().is_some() {
-        eyre::bail!("Usage: viewer [MAP.gltf]");
+        eyre::bail!("Usage: viewer [MAP]");
     }
     Ok(path)
 }
