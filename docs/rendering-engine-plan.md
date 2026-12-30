@@ -431,7 +431,7 @@ Design decisions:
 
 Shader-program/material validation is complete on Linux: 83 tests (81 library and 2 binary), formatting, locked all-target checks, strict Clippy, rustdoc with warnings denied, public-boundary and dependency-pin audits, and diff checks passed. Independent review identified that discarded `FrameStatus` values could let the self-test claim submission without a presented frame. The bounded `Presented` helper fixed that gap, and re-review found no important remaining issues. Final normal and `--self-test` runs on NVIDIA and lavapipe rendered both persistent objects, resized, and exited 0 without Vulkan validation or VMA diagnostics. The self-test covers invalid program creation, a shared persistent program, one P0→P0→P1 pipeline transition, active and stale program IDs, back-to-back retirement, and presented-frame reclamation. P0→P1→P0 interleaving, program-slot reuse while retirement is pending, and a genuinely empty scene remain optional additional coverage, not claimed runtime cases. macOS has not been rerun.
 
-### Phase 4 — Introduce scene and frame abstractions
+### Phase 4 — Introduce scene and frame abstractions (complete)
 
 Tasks:
 
@@ -446,7 +446,11 @@ Exit criteria:
 - Frame and resize outcomes are explicit and typed.
 - Rendering multiple scene objects does not duplicate backend logic in the binary.
 
+**Status: complete against the stated exit criteria.** Scene updates use CPU-only types, frame and resize outcomes are explicit and typed, and the demo contains no Vulkan backend logic. The camera remains external to `Scene`; the renderer retains ownership of GPU meshes, materials, and their lifetimes; and node mesh/material assignments remain fixed, with remove and re-add as the replacement path. These are accepted design decisions, not pending redesigns.
+
 ### Phase 5 — Add the optional runtime and production polish
+
+**Status: not started.**
 
 Tasks:
 
@@ -474,11 +478,26 @@ Do not start with:
 
 Revisit these only when concrete library users demonstrate the need.
 
-## Immediate next step
+## Later work
 
-Phase 3 and the shader-program/material refactor are complete. Phase 4 is in progress. The first vertical slice adds a flat CPU `Scene`/`NodeId`, ordered scene-to-GPU synchronization, explicit private frame phases, and a named forward pass. The demo updates CPU scene nodes, while the self-test covers direct-object and CPU-node removal, real stale-ID error/retry paths, immediate resource recreation with distinct IDs, and bounded normal scene updates. Focused fake-backend tests cover synchronization failure/retry, scene switching, empty scenes, invalid nodes, slot reuse, and transform updates; frame-policy tests cover presentation and poisoning transitions.
+The following pending items are moved out of Phase 4 and deferred; they are not blockers for its completion:
 
-Remaining Phase 4 work includes completing camera and CPU mesh/material ownership in the scene abstraction, adding GPU readback and broader runtime coverage, and defining additional pass boundaries only when multiple passes justify them. Readback was assessed and deferred to avoid new swapchain transfer usage, image-to-buffer copies, mapped reads, layout transitions, and public renderer API infrastructure. Full Vulkan call-sequence and driver-failure injection, physical drop/reclamation assertions, and the internal changed-mesh/material replacement branch remain coverage gaps. The known quadratic `SceneSync` construction cost remains deferred. Device loss during the final `Renderer::drop` wait is cleanup-safe but is not propagated to the demo's exit status. Phase 5 has not started. The expanded `--self-test`, including stale-ID retry, immediate resource recreation with distinct IDs, and normal scene updates, passed and exited 0 immediately after its bounded presented-frame checks on an Apple M4 Pro with macOS 27.3.1, Vulkan 1.4.370/KosmicKrisp, and the Khronos validation layer, printing `Vulkan self-test application shutdown complete`; captured output contained no Vulkan validation or VMA diagnostics. Incomplete self-test exits that return from `run_app` produce an error instead of printing success; automation should require both exit code 0 and the shutdown message, with an external timeout for zero-size startup or a hung driver. This remains a submission/destruction smoke test, not readback or physical-reclamation proof. Normal-demo redraw, resize, minimization/restoration, and manual close still need runtime validation.
+- Add GPU readback for pixel-level assertions. This remains deferred because it requires swapchain transfer usage, image-to-buffer copies, mapped reads, layout transitions, and public renderer API infrastructure.
+- Broaden automated runtime coverage and add full Vulkan call-sequence and driver-failure injection.
+- Add physical drop/reclamation assertions; the current self-test remains a submission/destruction smoke test, not a physical-reclamation proof.
+- Clean up or document the internal changed-mesh/material replacement branch under the fixed-assignment contract; no public mutable-assignment API is planned.
+- Profile and, if justified, optimize the known quadratic `SceneSync` construction cost.
+- Define additional pass boundaries or a render graph only when multiple passes justify them.
+- Revisit scene-owned cameras or CPU mesh/material ownership only if a concrete requirement emerges; the current external-camera and renderer-owned-resource model is accepted.
+- Propagate device loss during the final `Renderer::drop` wait to the demo's exit status if required; it is currently cleanup-safe but not propagated.
+
+Normal-demo redraw, resize, minimization/restoration, and manual close validation is reported complete. Broader automated and cross-platform coverage remains later work.
+
+## Current next step
+
+Phase 4 is complete and Phase 5 is next; no Phase 5 implementation has started. The completed Phase 4 vertical slice adds a flat CPU `Scene`/`NodeId`, ordered scene-to-GPU synchronization, explicit private frame phases, and a named forward pass. The demo updates CPU scene nodes, while the self-test covers direct-object and CPU-node removal, real stale-ID error/retry paths, immediate resource recreation with distinct IDs, and bounded normal scene updates. Focused fake-backend tests cover synchronization failure/retry, scene switching, empty scenes, invalid nodes, slot reuse, and transform updates; frame-policy tests cover presentation and poisoning transitions.
+
+The expanded `--self-test`, including stale-ID retry, immediate resource recreation with distinct IDs, and normal scene updates, passed and exited 0 immediately after its bounded presented-frame checks on an Apple M4 Pro with macOS 27.3.1, Vulkan 1.4.370/KosmicKrisp, and the Khronos validation layer, printing `Vulkan self-test application shutdown complete`; captured output contained no Vulkan validation or VMA diagnostics. Incomplete self-test exits that return from `run_app` produce an error instead of printing success; automation should require both exit code 0 and the shutdown message, with an external timeout for zero-size startup or a hung driver. This remains a submission/destruction smoke test, not readback or physical-reclamation proof.
 
 ## Validation checklist for every phase
 
