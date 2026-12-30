@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::vulkan::{Base, Texture, TextureData, objects::CommandPool, upload_texture};
+use crate::backend::vulkan::{Base, Texture, TextureData, objects::CommandPool, upload_textures};
 use crate::error::Result;
 use crate::scene::{TextureData as SceneTextureData, TextureFormat};
 
@@ -11,31 +11,36 @@ pub(crate) struct GpuTexture {
 }
 
 impl GpuTexture {
-    pub(crate) fn new(
+    pub(crate) fn new_batch(
         base: &Base,
         command_pool: &Arc<CommandPool>,
-        data: SceneTextureData,
-    ) -> Result<Self> {
-        let SceneTextureData {
-            width,
-            height,
-            format,
-            pixels,
-        } = data;
-        let texture = upload_texture(
-            base,
-            command_pool,
-            TextureData {
-                pixels,
-                extent: vk::Extent3D {
+        data: Vec<SceneTextureData>,
+    ) -> Result<Vec<Self>> {
+        let data = data
+            .into_iter()
+            .map(|data| {
+                let SceneTextureData {
                     width,
                     height,
-                    depth: 1,
-                },
-                format: texture_format(format),
-            },
-        )?;
-        Ok(Self { texture })
+                    format,
+                    pixels,
+                } = data;
+                TextureData {
+                    pixels,
+                    extent: vk::Extent3D {
+                        width,
+                        height,
+                        depth: 1,
+                    },
+                    format: texture_format(format),
+                }
+            })
+            .collect();
+        let textures = upload_textures(base, command_pool, data)?;
+        Ok(textures
+            .into_iter()
+            .map(|texture| Self { texture })
+            .collect())
     }
 
     pub(crate) fn view(&self) -> vk::ImageView {

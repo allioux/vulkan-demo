@@ -2308,6 +2308,7 @@ dependencies = [
  "ash",
  "ash-window",
  "nalgebra-glm",
+ "shaderc",
  "spirv-reflect",
  "thiserror 2.0.27",
  "vk-mem",

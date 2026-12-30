@@ -134,9 +134,21 @@ impl Renderer {
         &mut self,
         data: TextureData,
     ) -> std::result::Result<TextureId, RenderError> {
+        self.create_textures(vec![data])?
+            .pop()
+            .ok_or(RenderError::NoUploadedTexture)
+    }
+
+    /// Uploads textures in one batch and returns their IDs in input order.
+    /// Empty input returns an empty vector. All inputs are validated before upload,
+    /// and no IDs from the batch are inserted if any upload fails.
+    pub fn create_textures(
+        &mut self,
+        data: Vec<TextureData>,
+    ) -> std::result::Result<Vec<TextureId>, RenderError> {
         self.reclaim_completed_slots()?;
         self.scene
-            .create_texture(&self.base, &self.command_pool, data)
+            .create_textures(&self.base, &self.command_pool, data)
     }
 
     pub fn create_material(

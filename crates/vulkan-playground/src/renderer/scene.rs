@@ -1,4 +1,3 @@
-use std::mem::offset_of;
 use std::sync::Arc;
 
 use ash::vk;
@@ -8,95 +7,30 @@ use crate::backend::vulkan::objects::{
     CommandPool, DescriptorSetLayout, Pipeline, PipelineLayout, ShaderModule,
 };
 use crate::backend::vulkan::{Base, DrawCommand, PipelineDescriptor};
-use crate::error::{ReflectionError, RenderError, Result, VkResultExt};
+use crate::error::{RenderError, Result, VkResultExt};
 use crate::renderer::resources::create_shader_module;
 use crate::renderer::store::ResourceStore;
 use crate::scene::{
     Camera, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, SamplerDesc, ShaderSet,
-    ShaderSource, ShaderStage, TextureData, TextureId, Transform, Vertex,
+    ShaderStage, TextureData, TextureId, Transform,
 };
 
 mod material;
 mod mesh;
 mod object;
 mod retirement;
+mod shader;
 mod texture;
 
 use material::GpuMaterial;
 use mesh::GpuMesh;
 use object::GpuObject;
 use retirement::Retirements;
+use shader::{
+    ReflectionModule, descriptor_set_layout_bindings, validate_shader,
+    vertex_attribute_descriptions, vertex_binding_description,
+};
 use texture::GpuTexture;
-
-fn vertex_binding_description() -> vk::VertexInputBindingDescription {
-    vk::VertexInputBindingDescription::default()
-        .binding(0)
-        .stride(size_of::<Vertex>() as u32)
-        .input_rate(vk::VertexInputRate::VERTEX)
-}
-
-fn vertex_attribute_descriptions() -> Vec<vk::VertexInputAttributeDescription> {
-    vec![
-        vk::VertexInputAttributeDescription::default()
-            .binding(0)
-            .location(0)
-            .format(vk::Format::R32G32B32_SFLOAT)
-            .offset(offset_of!(Vertex, position) as u32),
-        vk::VertexInputAttributeDescription::default()
-            .binding(0)
-            .location(1)
-            .format(vk::Format::R32G32B32_SFLOAT)
-            .offset(offset_of!(Vertex, color) as u32),
-        vk::VertexInputAttributeDescription::default()
-            .binding(0)
-            .location(2)
-            .format(vk::Format::R32G32_SFLOAT)
-            .offset(offset_of!(Vertex, tex_coord) as u32),
-    ]
-}
-
-fn reflection_error(stage: ShaderStage, error: &'static str) -> RenderError {
-    let error = ReflectionError::new(error);
-    match stage {
-        ShaderStage::Vertex => RenderError::ReflectVertexShader(error),
-        ShaderStage::Fragment => RenderError::ReflectFragmentShader(error),
-    }
-}
-
-fn unsupported_interface(stage: ShaderStage) -> RenderError {
-    match stage {
-        ShaderStage::Vertex => RenderError::UnsupportedVertexShaderInterface,
-        ShaderStage::Fragment => RenderError::UnsupportedFragmentShaderInterface,
-    }
-}
-
-fn validate_shader(
-    module: &spirv_reflect::ShaderModule,
-    source: &ShaderSource,
-    stage: ShaderStage,
-) -> Result<()> {
-    // The initial API intentionally supports single-entry-point modules. The
-    // canonical vertex and descriptor layouts are documented on ShaderSet.
-    if module.get_entry_point_name() != source.entry_point {
-        return Err(match stage {
-            ShaderStage::Vertex => RenderError::VertexShaderEntryPointNotFound {
-                requested: source.entry_point.clone(),
-            },
-            ShaderStage::Fragment => RenderError::FragmentShaderEntryPointNotFound {
-                requested: source.entry_point.clone(),
-            },
-        });
-    }
-
-    let expected_stage = match stage {
-        ShaderStage::Vertex => spirv_reflect::types::ReflectShaderStageFlags::VERTEX,
-        ShaderStage::Fragment => spirv_reflect::types::ReflectShaderStageFlags::FRAGMENT,
-    };
-    if module.get_shader_stage() != expected_stage {
-        return Err(unsupported_interface(stage));
-    }
-    Ok(())
-}
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -145,19 +79,13 @@ impl GpuScene {
 
         unsafe {
             let vert_code = vertex.words(ShaderStage::Vertex)?;
-            let vert_reflect = spirv_reflect::ShaderModule::load_u32_data(&vert_code)
-                .map_err(|error| reflection_error(ShaderStage::Vertex, error))?;
-            validate_shader(&vert_reflect, &vertex, ShaderStage::Vertex)?;
-            let vert_entry_name = std::ffi::CString::new(vertex.entry_point.as_str())
-                .map_err(RenderError::VertexEntryPointName)?;
+            let vert_reflect = ReflectionModule::new(&vert_code, ShaderStage::Vertex)?;
+            let vert_entry_name = validate_shader(&vert_reflect, &vertex, ShaderStage::Vertex)?;
             let vert_module = create_shader_module(base, vert_code)?;
 
             let frag_code = fragment.words(ShaderStage::Fragment)?;
-            let frag_reflect = spirv_reflect::ShaderModule::load_u32_data(&frag_code)
-                .map_err(|error| reflection_error(ShaderStage::Fragment, error))?;
-            validate_shader(&frag_reflect, &fragment, ShaderStage::Fragment)?;
-            let frag_entry_name = std::ffi::CString::new(fragment.entry_point.as_str())
-                .map_err(RenderError::FragmentEntryPointName)?;
+            let frag_reflect = ReflectionModule::new(&frag_code, ShaderStage::Fragment)?;
+            let frag_entry_name = validate_shader(&frag_reflect, &fragment, ShaderStage::Fragment)?;
             let frag_module = create_shader_module(base, frag_code)?;
 
             let vertex_binding_description = vertex_binding_description();
@@ -176,17 +104,7 @@ impl GpuScene {
                     .name(frag_entry_name.as_c_str()),
             ];
 
-            let ubo_layout_binding = vk::DescriptorSetLayoutBinding::default()
-                .binding(0)
-                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::VERTEX);
-            let sampler_layout_binding = vk::DescriptorSetLayoutBinding::default()
-                .binding(1)
-                .descriptor_count(1)
-                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .stage_flags(vk::ShaderStageFlags::FRAGMENT);
-            let bindings = [ubo_layout_binding, sampler_layout_binding];
+            let bindings = descriptor_set_layout_bindings();
             let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
             let descriptor_set_layout = DescriptorSetLayout::new(
                 &base.device_data.device,
@@ -240,20 +158,31 @@ impl GpuScene {
         Ok(self.resources.meshes.insert(mesh))
     }
 
-    pub(crate) fn create_texture(
+    pub(crate) fn create_textures(
         &mut self,
         base: &Base,
         command_pool: &Arc<CommandPool>,
-        data: TextureData,
-    ) -> Result<TextureId> {
-        data.validate()?;
+        data: Vec<TextureData>,
+    ) -> Result<Vec<TextureId>> {
+        if data.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let properties = unsafe {
             base.instance
                 .get_physical_device_properties(base.device_data.physical_device)
         };
-        data.validate_device_limits(properties.limits.max_image_dimension2_d)?;
-        let texture = GpuTexture::new(base, command_pool, data)?;
-        Ok(self.resources.textures.insert(texture))
+        let max_dimension = properties.limits.max_image_dimension2_d;
+        for texture in &data {
+            texture.validate()?;
+            texture.validate_device_limits(max_dimension)?;
+        }
+
+        let textures = GpuTexture::new_batch(base, command_pool, data)?;
+        Ok(textures
+            .into_iter()
+            .map(|texture| self.resources.textures.insert(texture))
+            .collect())
     }
 
     pub(crate) fn create_material(

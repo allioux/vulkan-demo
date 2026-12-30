@@ -9,11 +9,11 @@ The infamous [Vulkan Tutorial](https://vulkan-tutorial.com/) in Rust (to begin w
 - `crates/vulkan-playground` is the reusable rendering library. Its Vulkan backend is private.
 - `crates/vulkan_example` is the demonstration executable. It owns the event loop, demo assets, and shader build script, and depends on the library by path.
 
-The demo uses the public resource API to render two objects that share one mesh while using independent materials, textures, and transforms.
+The demo uses the public resource API to render two objects that share one mesh while using independent materials, textures, and transforms. It uploads both textures with `Renderer::create_textures`; `create_texture` remains available for single-texture uploads.
 
 Each package declares only its own dependencies. In particular, demo-only crates such as `eyre`, `image`, and `tobj` are not dependencies of the library.
 
-The executable's GLSL shaders are compiled into Cargo's `OUT_DIR` and embedded in the binary; generated `.spv` files are not stored in the source tree. Models and textures resolve relative to the executable crate, so the demonstration does not depend on the caller's working directory.
+The executable's GLSL shaders are compiled into Cargo's `OUT_DIR` and embedded in the binary; generated `.spv` files are not stored in the source tree. The library validates each module's entry point, stage, vertex inputs, and descriptor interface against its canonical pipeline before creating the Vulkan pipeline. Models and textures resolve relative to the executable crate, so the demonstration does not depend on the caller's working directory.
 
 Run the demonstration from the workspace root:
 

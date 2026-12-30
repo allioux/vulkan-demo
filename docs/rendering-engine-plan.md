@@ -142,6 +142,8 @@ renderer.set_object_transform(object, transform)?;
 let status = renderer.render(&camera)?;
 ```
 
+`Renderer::create_textures` uploads a `Vec<TextureData>` in one batch and returns IDs in input order. Empty input returns an empty vector. `create_texture` remains as a one-item compatibility wrapper.
+
 Public building blocks are:
 
 - `Renderer` and `RendererConfig`.
@@ -329,12 +331,55 @@ Checkpoint 3 deferred destruction is complete on Linux: 74 tests (72 library and
 Phase 3 exit criteria:
 
 - [x] Multiple textures can be uploaded and bound through the public API.
-- [ ] Batched staging and host-copy paths both remain covered.
+- [x] Batched staging and host-copy paths both remain covered.
 - [x] Resource destruction cannot invalidate in-flight frames.
-- [ ] Canonical vertex and descriptor shader interfaces are validated rather than only checking entry point and stage.
+- [x] Canonical vertex and descriptor shader interfaces are validated rather than only checking entry point and stage.
 - [x] The example demonstrates the library rather than accessing backend internals.
 
-The batch criterion still needs an explicit multi-texture batch-upload test: the current public `create_texture` method uploads one texture per call. The checkpoint 2 and 3 runtime runs covered normal uploads and forced staging fallback, but were not multi-texture batch tests.
+The batch criterion is covered by the persistent demo's two-item public batch and the explicit host-copy and forced-staging runtime runs documented below.
+
+#### Batch-upload follow-up
+
+Tasks and status:
+
+- [x] Trace the existing backend and design the public batch API.
+- [x] Add `Renderer::create_textures`, returning IDs in input order, and keep `create_texture` as a one-item compatibility wrapper.
+- [x] Validate every input before uploading and insert no IDs unless the complete batch succeeds.
+- [x] Use one backend `upload_textures` call per public batch, with one reclamation pass per public call.
+- [x] Upload the demo's two persistent textures in one batch while retaining single-texture and empty-batch coverage in the self-test.
+- [x] Complete independent review and host-copy/staging runtime validation.
+
+Design decisions:
+
+- An empty input vector returns an empty ID vector. Nonempty results preserve input order.
+- All public inputs and device limits are validated before GPU upload. GPU failures clean up pending images through RAII, and no resource IDs are inserted unless the entire batch succeeds.
+- The existing backend records all staging copies in one command buffer and submits them together; host-image-layout transitions are also collected into one call. Host copies remain one call per destination image because `VkCopyMemoryToImageInfo` addresses a single image.
+- The persistent demo uses a two-item batch. The destruction self-test continues to exercise `create_texture` and also checks empty-batch behavior.
+
+Batch-upload validation is complete: 74 tests, formatting, locked all-target checks, strict Clippy, rustdoc with warnings denied, and diff checks passed. `vulkaninfo` confirmed host image copy and `R8G8B8A8_SRGB` host-transfer support on both drivers. NVIDIA and lavapipe host-copy runs and an isolated forced-staging NVIDIA run uploaded both persistent textures through one public batch, passed the single/empty-batch self-test, rendered and resized correctly, and exited 0 without Vulkan validation or VMA diagnostics. Independent review confirmed ordering, validation, RAII cleanup, and zero partial ID insertion by inspection, and found no correctness or lifetime issues. Deeper failure-injection and invocation-count tests remain optional future hardening.
+
+#### Shader-interface follow-up
+
+Tasks and status:
+
+- [x] Inspect the canonical pipeline and reflection API, and record the validation design.
+- [x] Isolate the raw `spirv-reflect` FFI in a private module with owned Rust views and document why the high-level conversions are unsuitable.
+- [x] Share canonical vertex and descriptor layout definitions between pipeline creation and reflection validation.
+- [x] Validate one matching entry point and stage, exact vertex inputs, exact used descriptor bindings, the three-mat4 uniform block, and the 2D sampled-image interface.
+- [x] Add positive and negative tests with `shaderc` as a library dev-dependency only.
+- [x] Complete independent review and Linux runtime validation.
+
+Design decisions:
+
+- Keep `spirv-reflect` 0.2.3 from crates.io, but do not use its high-level enumeration conversions. That release can construct slices from null pointers for empty reflection lists and abort. The tested upstream revision fixed those slices but still panicked on an `unimplemented!()` conversion for a valid `dvec3` negative fixture. A private raw-FFI reader copies only the required scalar fields into owned Rust values, checks null arrays and strings, maps C results to typed errors, and destroys the module through `Drop`. Both public shader validation and the raw reader reject inputs shorter than the five-word SPIR-V header before entering C, whose generator read otherwise could exceed a short allocation. Raw pointers do not escape that module, and no additional Git dependency or patch table is required.
+- Pipeline creation and validation use the same vertex-attribute and descriptor-binding definitions, preventing the two contracts from drifting apart.
+- Each module has exactly one entry point, with the requested name and expected stage. User-defined vertex inputs exactly match the canonical locations and formats; built-in variables do not consume vertex attributes.
+- Used descriptors exactly match the canonical set, binding, type, count, and stage, with no descriptor arrays. The uniform block matches the Rust UBO's three column-major float mat4 members, offsets, and total size; row-major matrices are rejected. The fragment sampler is a non-arrayed, single-sampled, non-depth 2D image.
+- Existing `UnsupportedVertexShaderInterface` and `UnsupportedFragmentShaderInterface` errors report canonical mismatches; reflection failures retain their stage-specific errors.
+- Tests compile small GLSL fixtures with `shaderc` only as a library dev-dependency. Normal library consumers do not acquire that dependency. Negative coverage includes short headers, incorrect scalar widths and locations, missing and unlocated inputs, row-major or otherwise incorrect uniform members, wrong descriptor bindings, extra descriptors, descriptor arrays, and arrayed images. A positive built-in-input case confirms that built-ins do not consume canonical vertex attributes.
+- This validates the existing canonical material pipeline, not arbitrary shader graphs or cross-stage varying interfaces.
+
+Shader-interface validation is complete on Linux: 82 tests (80 library and 2 binary), formatting, locked all-target checks, strict Clippy, rustdoc with warnings denied, public-boundary and dependency-pin audits, and diff checks passed. Independent re-review confirmed the short-header guard, FFI ownership and count handling, column-major matrix check, and negative-test isolation; no important correctness or unsafe issues remain. Normal and `--self-test` runs on NVIDIA and lavapipe rendered both persistent objects, resized, and exited 0 without Vulkan validation or VMA diagnostics. Both self-tests printed `Vulkan destruction self-test passed`. macOS has not been rerun.
 
 ### Phase 4 — Introduce scene and frame abstractions
 
@@ -381,7 +426,7 @@ Revisit these only when concrete library users demonstrate the need.
 
 ## Immediate next step
 
-Checkpoint 3 deferred destruction and its Linux validation are complete. Next add explicit multi-texture batch-upload coverage, then canonical vertex and descriptor shader-interface validation. Rerun the demo on macOS when that environment is available. Do not start Phase 4 until the remaining Phase 3 exit criteria are complete.
+Phase 3 is complete on Linux, including deferred destruction, batch upload, and canonical shader-interface validation. Start Phase 4 with the scene and frame abstractions. Rerun the normal demo and `--self-test` on Apple silicon with macOS 26+, a current Vulkan SDK, and KosmicKrisp when that environment is available; macOS remains the outstanding environmental validation gap.
 
 ## Validation checklist for every phase
 

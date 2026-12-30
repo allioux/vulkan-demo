@@ -29,16 +29,6 @@ mod swapchain_data;
 mod swapchain_handle;
 mod texture;
 
-pub fn upload_texture(
-    base: &Base,
-    command_pool: &Arc<CommandPool>,
-    data: TextureData,
-) -> Result<Texture> {
-    upload_textures(base, command_pool, vec![data])?
-        .pop()
-        .ok_or(RenderError::NoUploadedTexture)
-}
-
 pub(crate) struct DrawCommand {
     pub(crate) vertex_buffer: vk::Buffer,
     pub(crate) index_buffer: vk::Buffer,

@@ -74,8 +74,10 @@ pub(crate) fn create_objects(
     checker_texture: TextureData,
 ) -> Result<DemoObjects, vulkan_playground::RenderError> {
     let mesh = renderer.create_mesh(mesh)?;
-    let room_texture = renderer.create_texture(room_texture)?;
-    let checker_texture = renderer.create_texture(checker_texture)?;
+    let [room_texture, checker_texture]: [TextureId; 2] = renderer
+        .create_textures(vec![room_texture, checker_texture])?
+        .try_into()
+        .expect("two textures were requested");
     let room_material = renderer.create_material(MaterialDesc {
         base_color: room_texture,
         sampler: SamplerDesc::default(),
@@ -134,6 +136,8 @@ pub(crate) fn run_destruction_cycle(
     camera: &Camera,
     frames_in_flight: u32,
 ) -> Result<(), RenderError> {
+    assert!(renderer.create_textures(Vec::new())?.is_empty());
+
     let mesh = renderer.create_mesh(temporary_mesh())?;
     let texture = renderer.create_texture(checker_texture())?;
     let material = renderer.create_material(MaterialDesc {

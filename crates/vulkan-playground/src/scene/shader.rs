@@ -2,6 +2,8 @@ use std::ffi::CString;
 
 use crate::error::{RenderError, Result};
 
+const SPIRV_HEADER_SIZE: usize = 5 * size_of::<u32>();
+
 /// Shaders for the initial canonical material pipeline.
 ///
 /// Each module must have one entry point. Vertex inputs are position, color,
@@ -9,8 +11,8 @@ use crate::error::{RenderError, Result};
 /// uniform buffer at set 0, binding 0; the fragment stage uses a combined image
 /// sampler at set 0, binding 1.
 ///
-/// Reflection currently checks the entry point name and stage. The vertex and
-/// descriptor layouts above are a caller contract for this initial pipeline.
+/// Reflection validates these interfaces against the canonical pipeline,
+/// including the three float mat4 uniform members and a non-arrayed 2D sampled image.
 #[derive(Debug)]
 pub struct ShaderSet {
     pub vertex: ShaderSource,
@@ -32,7 +34,8 @@ impl ShaderSource {
     }
 
     pub(crate) fn validate(&self, stage: ShaderStage) -> Result<()> {
-        if self.code.is_empty() || self.code.len() % 4 != 0 {
+        if self.code.len() < SPIRV_HEADER_SIZE || !self.code.len().is_multiple_of(size_of::<u32>())
+        {
             return Err(match stage {
                 ShaderStage::Vertex => RenderError::InvalidVertexShaderLength {
                     actual: self.code.len(),
@@ -87,25 +90,39 @@ mod tests {
 
     #[test]
     fn converts_little_endian_spirv_bytes() {
-        let source = ShaderSource::new(vec![1, 0, 0, 0, 2, 0, 0, 0], "main");
-        assert_eq!(source.words(ShaderStage::Vertex).unwrap(), vec![1, 2]);
+        let source = ShaderSource::new(
+            vec![1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0],
+            "main",
+        );
+        assert_eq!(
+            source.words(ShaderStage::Vertex).unwrap(),
+            vec![1, 2, 3, 4, 5]
+        );
     }
 
     #[test]
     fn rejects_invalid_lengths_and_entry_points() {
+        for actual in [0, 4, 8, 12, 16] {
+            let invalid_length = ShaderSource::new(vec![0; actual], "main");
+            assert!(matches!(
+                invalid_length.validate(ShaderStage::Vertex),
+                Err(RenderError::InvalidVertexShaderLength { actual: seen }) if seen == actual
+            ));
+        }
+
         let invalid_length = ShaderSource::new(vec![0; 3], "main");
         assert!(matches!(
             invalid_length.validate(ShaderStage::Vertex),
             Err(RenderError::InvalidVertexShaderLength { actual: 3 })
         ));
 
-        let empty_entry = ShaderSource::new(vec![0; 4], "");
+        let empty_entry = ShaderSource::new(vec![0; SPIRV_HEADER_SIZE], "");
         assert!(matches!(
             empty_entry.validate(ShaderStage::Fragment),
             Err(RenderError::EmptyFragmentShaderEntryPoint)
         ));
 
-        let nul_entry = ShaderSource::new(vec![0; 4], "main\0bad");
+        let nul_entry = ShaderSource::new(vec![0; SPIRV_HEADER_SIZE], "main\0bad");
         assert!(matches!(
             nul_entry.validate(ShaderStage::Vertex),
             Err(RenderError::VertexEntryPointName(_))
