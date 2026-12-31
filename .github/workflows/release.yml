@@ -37,19 +37,19 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist/viewer
-          cp target/release/viewer packaging/README.txt dist/viewer/
+          cp target/release/viewer packaging/readme.txt dist/viewer/
           cp -r crates/viewer/assets dist/viewer/
           cp target/release/launcher dist/play
           strip dist/viewer/viewer dist/play
           (cd dist && zip -r ../viewer-linux-x86_64.zip viewer)
           # Unlike a bare download, an archive keeps the file executable.
-          tar -C dist -czf Play-Linux.tar.gz play
+          tar -C dist -czf play-linux.tar.gz play
       - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
             viewer-linux-x86_64.zip
-            Play-Linux.tar.gz
+            play-linux.tar.gz
           if-no-files-found: error
 
   windows:
@@ -76,16 +76,16 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist/viewer
-          cp target/x86_64-pc-windows-msvc/release/viewer.exe packaging/README.txt dist/viewer/
+          cp target/x86_64-pc-windows-msvc/release/viewer.exe packaging/readme.txt dist/viewer/
           cp -r crates/viewer/assets dist/viewer/
-          cp target/x86_64-pc-windows-msvc/release/launcher.exe Play-Windows.exe
+          cp target/x86_64-pc-windows-msvc/release/launcher.exe play-windows.exe
           cd dist && 7z a ../viewer-windows-x86_64.zip viewer
       - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
             viewer-windows-x86_64.zip
-            Play-Windows.exe
+            play-windows.exe
           if-no-files-found: error
 
   macos:
@@ -117,32 +117,32 @@ jobs:
           done
       - name: Package
         run: |
-          contents=dist/viewer/Viewer.app/Contents
+          contents=dist/viewer/viewer.app/Contents
           mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
           lipo -create -output "$contents/MacOS/viewer" target/*-apple-darwin/release/viewer
           cp packaging/macos/Info.plist "$contents/"
           cp -R crates/viewer/assets "$contents/Resources/"
           cp target/vulkan/libvulkan.dylib "$contents/Frameworks/libMoltenVK.dylib"
           cp target/vulkan/MoltenVK/LICENSE "$contents/Resources/MoltenVK-LICENSE.txt"
-          cp packaging/README.txt dist/viewer/
+          cp packaging/readme.txt dist/viewer/
           otool -L "$contents/MacOS/viewer"
           otool -L "$contents/MacOS/viewer" | grep -q "@rpath/libMoltenVK.dylib"
-          codesign --force --deep --sign - dist/viewer/Viewer.app
-          codesign --verify --deep --strict dist/viewer/Viewer.app
+          codesign --force --deep --sign - dist/viewer/viewer.app
+          codesign --verify --deep --strict dist/viewer/viewer.app
           ditto -c -k --keepParent dist/viewer viewer-macos.zip
-          contents=dist/Play.app/Contents
+          contents=dist/play.app/Contents
           mkdir -p "$contents/MacOS"
           lipo -create -output "$contents/MacOS/launcher" target/*-apple-darwin/release/launcher
           cp packaging/macos/Launcher.plist "$contents/Info.plist"
-          codesign --force --sign - dist/Play.app
-          codesign --verify --strict dist/Play.app
-          ditto -c -k --keepParent dist/Play.app Play-macOS.zip
+          codesign --force --sign - dist/play.app
+          codesign --verify --strict dist/play.app
+          ditto -c -k --keepParent dist/play.app play-macos.zip
       - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
             viewer-macos.zip
-            Play-macOS.zip
+            play-macos.zip
           if-no-files-found: error
 
   release:
@@ -163,13 +163,13 @@ jobs:
           Download the file for your system and open it. It installs the game, keeps
           it up to date, and starts it.
 
-          - **Windows:** `Play-Windows.exe`. If Windows shows a warning, choose
+          - **Windows:** `play-windows.exe`. If Windows shows a warning, choose
             **More info**, then **Run anyway**.
-          - **macOS 12 or later:** `Play-macOS.zip`. macOS blocks it the first time:
+          - **macOS 12 or later:** `play-macos.zip`. macOS blocks it the first time:
             open **System Settings > Privacy & Security** and choose **Open Anyway**.
-          - **Linux:** `Play-Linux.tar.gz`. Extract it and run `./play`.
+          - **Linux:** `play-linux.tar.gz`. Extract it and run `./play`.
 
           Windows and Linux need a graphics driver that supports Vulkan 1.4.
           NOTES
-          gh release create "$GITHUB_REF_NAME" viewer-* Play-* --repo "$GITHUB_REPOSITORY" \
+          gh release create "$GITHUB_REF_NAME" viewer-* play-* --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" --notes-file notes.md

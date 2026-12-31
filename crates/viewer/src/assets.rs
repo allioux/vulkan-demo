@@ -33,7 +33,7 @@ mod tests {
     fn finds_packaged_assets_in_both_layouts() {
         let root = std::env::temp_dir().join(format!("viewer-assets-{}", std::process::id()));
         let flat = root.join("flat");
-        let bundle = root.join("Viewer.app/Contents");
+        let bundle = root.join("viewer.app/Contents");
         fs::create_dir_all(flat.join("assets")).unwrap();
         fs::create_dir_all(bundle.join("MacOS")).unwrap();
         fs::create_dir_all(bundle.join("Resources/assets")).unwrap();

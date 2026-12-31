@@ -18,7 +18,7 @@ Windows (64-bit)
   "Windows protected your PC", choose More info, then Run anyway.
 
 macOS 12 or later (Apple silicon and Intel)
-  Open Viewer.app. macOS blocks it the first time, because it is not signed by
+  Open viewer.app. macOS blocks it the first time, because it is not signed by
   a registered developer. Open System Settings > Privacy & Security, scroll
   down, and choose Open Anyway.
 

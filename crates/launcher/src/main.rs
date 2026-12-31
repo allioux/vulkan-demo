@@ -52,7 +52,7 @@ fn start(directory: &Path) -> Result<()> {
         Command::new(directory.join("viewer.exe"))
     } else if cfg!(target_os = "macos") {
         let mut open = Command::new("/usr/bin/open");
-        open.arg(directory.join("Viewer.app"));
+        open.arg(directory.join("viewer.app"));
         open
     } else {
         Command::new(directory.join("viewer"))

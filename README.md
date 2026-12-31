@@ -9,7 +9,7 @@ viewer.
 
 Download the launcher from the
 [latest release](https://github.com/allioux/vulkan-playground/releases/latest):
-`Play-Windows.exe`, `Play-macOS.zip`, or `Play-Linux.tar.gz`. It installs the
+`play-windows.exe`, `play-macos.zip`, or `play-linux.tar.gz`. It installs the
 game, updates it at every start, and works offline afterwards.
 
 ## Publish a version
