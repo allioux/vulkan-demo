@@ -20,57 +20,40 @@ Run from the repository root. `target/` is ignored by Git.
 ```sh
 mkdir -p target/reactor-map/textures
 python3 tools/reactor-map/textures.py target/reactor-map/textures
-for name in blue_metal_plate container_side green_metal_rust metal_plate \
-  metal_plate_02 rusty_painted_metal; do
-  curl -Lo target/reactor-map/textures/${name}_Diffuse.jpg \
-    "$(curl -s https://api.polyhaven.com/files/$name |
-      python3 -c 'import json, sys
-print(json.load(sys.stdin)["Diffuse"]["1k"]["jpg"]["url"])')"
-done
-```
-
-## Preview and bake
-
-```sh
-blender -b --python tools/reactor-map/build.py -- \
-  --textures target/reactor-map/textures --work target/reactor-map \
-  --preview spawn cargo deck
-
-blender -b --python tools/reactor-map/build.py -- \
-  --textures target/reactor-map/textures --work target/reactor-map \
-  --unlit crates/viewer/assets/reactor_unlit.glb \
-  --output crates/viewer/assets/reactor.glb
-```
-
-The map with repeating textures needs no baking and takes seconds:
-
-```sh
-blender -b --python tools/reactor-map/build.py -- \
-  --textures target/reactor-map/textures --work target/reactor-map \
-  --tiled crates/viewer/assets/reactor_tiled.glb
-```
-
-## Painted style
-
-This style has simpler walls, high-contrast lighting, and its own textures. It
-needs no Poly Haven images. Use a separate work directory for its bake.
-
-```sh
-python3 tools/reactor-map/textures.py target/reactor-map/textures
 python3 tools/reactor-map/painted.py target/reactor-map/textures
+```
 
+## Preview and build
+
+```sh
+blender -b --python tools/reactor-map/build.py -- --style painted \
+  --textures target/reactor-map/textures --work target/reactor-map/painted-work \
+  --preview spawn cargo deck
+```
+
+The map without lighting needs no baking and takes seconds:
+
+```sh
 blender -b --python tools/reactor-map/build.py -- --style painted \
   --textures target/reactor-map/textures --work target/reactor-map/painted-work \
   --tiled crates/viewer/assets/reactor_painted.glb
+```
 
+The map with baked lighting takes about half an hour:
+
+```sh
 blender -b --python tools/reactor-map/build.py -- --style painted \
   --textures target/reactor-map/textures --work target/reactor-map/painted-work \
   --samples 128 --exposure 1.7 \
   --output crates/viewer/assets/reactor_painted_lit.glb
 ```
 
-The photographic maps predate a layout fix to the coolant hall stairs. Rebuild
-all three together, because a test compares their geometry.
+Rebuild both together, because a test compares their geometry.
+
+`--style photo` still builds the earlier photographic look. No bundled map uses
+it, and it needs six Poly Haven textures (CC0), saved as `NAME_Diffuse.jpg` in
+the texture directory: `blue_metal_plate`, `container_side`,
+`green_metal_rust`, `metal_plate`, `metal_plate_02`, and `rusty_painted_metal`.
 
 ## Notes
 

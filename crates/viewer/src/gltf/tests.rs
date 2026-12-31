@@ -224,25 +224,16 @@ fn load_without_images(name: &str) -> MapData {
 
 #[test]
 fn loads_reactor_maps_with_matching_geometry() {
-    let [lit, unlit, tiled] =
-        ["reactor.glb", "reactor_unlit.glb", "reactor_tiled.glb"].map(load_without_images);
-    assert_eq!(lit.meshes.len(), unlit.meshes.len());
-    for (lit, unlit) in lit.meshes.iter().zip(&unlit.meshes) {
-        assert_eq!(lit.indices, unlit.indices);
-        assert_eq!(lit.vertices.len(), unlit.vertices.len());
-    }
     let index_count = |map: &MapData| -> usize {
         let meshes = &map.meshes;
         meshes.iter().map(|mesh| mesh.indices.len()).sum()
     };
+    let [lit, tiled] = ["reactor_painted_lit.glb", "reactor_painted.glb"].map(load_without_images);
+    assert!(index_count(&lit) > 0);
     assert_eq!(index_count(&lit), index_count(&tiled));
     assert!(tiled.materials.iter().any(|material| {
         material.base_color_texture != 0 && material.sampler.address_mode == AddressMode::Repeat
     }));
-
-    let [lit, tiled] = ["reactor_painted_lit.glb", "reactor_painted.glb"].map(load_without_images);
-    assert!(index_count(&lit) > 0);
-    assert_eq!(index_count(&lit), index_count(&tiled));
 }
 
 #[test]

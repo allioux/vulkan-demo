@@ -9,7 +9,7 @@ use eyre::{Result, bail, eyre};
 pub(crate) const USAGE: &str = "\
 Usage: viewer [--map] [MAP]
 
-MAP is a bundled map name, such as `reactor_tiled`, or a path to a .glb/.gltf file.
+MAP is a bundled map name, such as `reactor_painted`, or a path to a .glb/.gltf file.
 
 Options:
   -m, --map <MAP>  Map to load [default: reactor_painted_lit]
@@ -103,12 +103,12 @@ mod tests {
 
     #[test]
     fn resolves_bundled_names_in_every_form() {
-        let expected = Command::View(assets().join("reactor_tiled.glb"));
+        let expected = Command::View(assets().join("reactor_painted.glb"));
         for arguments in [
-            &["--map", "reactor_tiled"][..],
-            &["-m", "reactor_tiled"],
-            &["--map=reactor_tiled"],
-            &["reactor_tiled"],
+            &["--map", "reactor_painted"][..],
+            &["-m", "reactor_painted"],
+            &["--map=reactor_painted"],
+            &["reactor_painted"],
         ] {
             assert_eq!(run(arguments).unwrap(), expected);
         }

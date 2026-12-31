@@ -28,9 +28,6 @@ cargo run -p viewer -- --map /path/to/map.glb
 | --------------------- | ------------------------ | -------- |
 | `reactor_painted_lit` | Painted (default)        | Baked    |
 | `reactor_painted`     | Painted, repeating       | None     |
-| `reactor`             | Photographic             | Baked    |
-| `reactor_unlit`       | Photographic             | None     |
-| `reactor_tiled`       | Photographic, repeating  | None     |
 
 All are versions of the same industrial space station. See
 [`tools/reactor-map`](tools/reactor-map/README.md) to rebuild them and
