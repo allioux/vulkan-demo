@@ -59,7 +59,7 @@ pub(crate) fn create_info(log: &ValidationLog) -> vk::DebugUtilsMessengerCreateI
 
 unsafe extern "system" fn validation_callback(
     message_severity: vk::DebugUtilsMessageSeverityFlagsEXT,
-    _message_types: vk::DebugUtilsMessageTypeFlagsEXT,
+    message_types: vk::DebugUtilsMessageTypeFlagsEXT,
     callback_data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
     user_data: *mut c_void,
 ) -> vk::Bool32 {
@@ -76,17 +76,25 @@ unsafe extern "system" fn validation_callback(
     };
 
     let is_error = message_severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR);
-    if is_error {
+    // The loader reports problems with the host's Vulkan setup, such as a stale
+    // layer registration, as GENERAL errors. They are not API misuse.
+    let is_general_only = message_types == vk::DebugUtilsMessageTypeFlagsEXT::GENERAL;
+    if is_error && !is_general_only {
         // SAFETY: create_info supplies a live log pointer for every callback.
         unsafe { ValidationLog::record_error_user_data(user_data, message.clone()) };
     }
 
     if is_error || message_severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::WARNING) {
         let severity = if is_error { "error" } else { "warning" };
+        let source = if is_general_only {
+            "general"
+        } else {
+            "validation"
+        };
         // Do not panic across the FFI boundary if stderr is unavailable.
         let _ = writeln!(
             std::io::stderr().lock(),
-            "Vulkan validation {severity}: {message}"
+            "Vulkan {source} {severity}: {message}"
         );
     }
 
@@ -113,6 +121,25 @@ mod tests {
             validation_callback(
                 vk::DebugUtilsMessageSeverityFlagsEXT::WARNING,
                 vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION,
+                &data,
+                log.callback_user_data(),
+            )
+        };
+
+        assert_eq!(result, vk::FALSE);
+        assert!(log.check().is_ok());
+    }
+
+    #[test]
+    fn general_error_is_not_an_automation_failure() {
+        let log = ValidationLog::default();
+        let message = CString::new("loader message").expect("no null byte");
+        let data = vk::DebugUtilsMessengerCallbackDataEXT::default().message(&message);
+
+        let result = unsafe {
+            validation_callback(
+                vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
+                vk::DebugUtilsMessageTypeFlagsEXT::GENERAL,
                 &data,
                 log.callback_user_data(),
             )
