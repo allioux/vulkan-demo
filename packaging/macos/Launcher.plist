@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>demo</string>
+    <string>launcher</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.allioux.demo-launcher</string>
     <key>CFBundleName</key>
-    <string>Demo</string>
+    <string>Demo Launcher</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

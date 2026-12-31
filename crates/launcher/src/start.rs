@@ -28,7 +28,7 @@ pub(crate) fn launcher(path: &Path, version: &str) -> Result<()> {
 
 pub(crate) fn check_launcher(path: &Path) -> Result<()> {
     let program = if cfg!(target_os = "macos") {
-        path.join("Contents/MacOS/demo")
+        path.join("Contents/MacOS/launcher")
     } else {
         PathBuf::from(path)
     };

@@ -164,7 +164,7 @@ fn unpack(agent: &Agent, asset: &Asset, partial: &Unpacked, progress: Progress<'
         // Windows players download the launcher as a bare program.
         drop(archive);
         fs::create_dir(partial.path())?;
-        fs::rename(package, partial.path().join("demo.exe"))?;
+        fs::rename(package, partial.path().join("launcher.exe"))?;
         Ok(())
     } else {
         extract(archive, &partial.path())

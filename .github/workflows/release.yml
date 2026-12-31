@@ -43,17 +43,17 @@ jobs:
           cp packaging/readme.txt dist/demo/
           cp -r crates/demo/assets dist/demo/
           mkdir -p dist/launcher
-          cp target/release/launcher dist/launcher/demo
-          strip dist/demo/demo dist/launcher/demo
-          (cd dist && zip -r ../game-linux.zip demo)
+          cp target/release/launcher dist/launcher/launcher
+          strip dist/demo/demo dist/launcher/launcher
+          (cd dist && zip -r ../demo-linux.zip demo)
           # Unlike a bare download, an archive keeps the file executable.
-          (cd dist/launcher && zip ../../demo-linux.zip demo)
+          (cd dist/launcher && zip ../../launcher-linux.zip launcher)
       - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
-            game-linux.zip
             demo-linux.zip
+            launcher-linux.zip
           if-no-files-found: error
 
   windows:
@@ -83,14 +83,14 @@ jobs:
           cp target/x86_64-pc-windows-msvc/release/demo.exe dist/demo/demo.exe
           cp packaging/readme.txt dist/demo/
           cp -r crates/demo/assets dist/demo/
-          cp target/x86_64-pc-windows-msvc/release/launcher.exe demo-windows.exe
-          cd dist && 7z a ../game-windows.zip demo
+          cp target/x86_64-pc-windows-msvc/release/launcher.exe launcher-windows.exe
+          cd dist && 7z a ../demo-windows.zip demo
       - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
-            game-windows.zip
-            demo-windows.exe
+            demo-windows.zip
+            launcher-windows.exe
           if-no-files-found: error
 
   macos:
@@ -139,20 +139,20 @@ jobs:
           otool -L "$contents/MacOS/demo" | grep -q "@rpath/libMoltenVK.dylib"
           codesign --force --deep --sign - dist/demo/demo.app
           codesign --verify --deep --strict dist/demo/demo.app
-          ditto -c -k --keepParent dist/demo game-macos.zip
-          contents=dist/demo.app/Contents
+          ditto -c -k --keepParent dist/demo demo-macos.zip
+          contents=dist/launcher.app/Contents
           mkdir -p "$contents/MacOS"
-          lipo -create -output "$contents/MacOS/demo" target/*-apple-darwin/release/launcher
+          lipo -create -output "$contents/MacOS/launcher" target/*-apple-darwin/release/launcher
           cp packaging/macos/Launcher.plist "$contents/Info.plist"
-          codesign --force --sign - dist/demo.app
-          codesign --verify --strict dist/demo.app
-          ditto -c -k --keepParent dist/demo.app demo-macos.zip
+          codesign --force --sign - dist/launcher.app
+          codesign --verify --strict dist/launcher.app
+          ditto -c -k --keepParent dist/launcher.app launcher-macos.zip
       - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
-            game-macos.zip
             demo-macos.zip
+            launcher-macos.zip
           if-no-files-found: error
 
   release:
@@ -170,18 +170,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'NOTES'
-          Download the file for your system, put it in the folder of your choice, and
+          Download the launcher for your system, put it in the folder of your choice, and
           open it. It downloads the game into a `demo-files` folder next to it and
           keeps both up to date. To remove everything, delete the two.
 
-          - **Windows:** `demo-windows.exe`. If Windows shows a warning, choose
+          - **Windows:** `launcher-windows.exe`. If Windows shows a warning, choose
             **More info**, then **Run anyway**.
-          - **macOS 12 or later:** `demo-macos.zip`. macOS blocks it the first time:
+          - **macOS 12 or later:** `launcher-macos.zip`. macOS blocks it the first time:
             open **System Settings > Privacy & Security** and choose **Open Anyway**.
             Allow access to the folder if macOS asks for it.
-          - **Linux:** `demo-linux.zip`. Extract it and run `./demo`.
+          - **Linux:** `launcher-linux.zip`. Extract it and run `./launcher`.
+
+          The `demo-*` files are the game itself. The launcher downloads them for you.
 
           Windows and Linux need a graphics driver that supports Vulkan 1.4.
           NOTES
-          gh release create "$GITHUB_REF_NAME" game-* demo-* --repo "$GITHUB_REPOSITORY" \
+          gh release create "$GITHUB_REF_NAME" launcher-* demo-* --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" --notes-file notes.md

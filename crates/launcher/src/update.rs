@@ -85,7 +85,7 @@ impl Settings {
                     progress(Download::Launcher, done, total);
                 })
                 .and_then(|download| {
-                    self.replace_launcher(&download.path().join(file_name("demo")), files)
+                    self.replace_launcher(&download.path().join(file_name("launcher")), files)
                 });
             match result {
                 Ok(()) => return Ok(Next::Restart(version.to_owned())),

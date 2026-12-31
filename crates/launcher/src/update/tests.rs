@@ -42,7 +42,7 @@ fn serve_with(tag: &str, damaged: bool, launcher: &str) -> String {
     let address = format!("http://{}", listener.local_addr().unwrap());
     let packages = [
         ("game.zip", package("demo/demo", tag)),
-        ("launcher.zip", package("demo", launcher)),
+        ("launcher.zip", package("launcher", launcher)),
     ];
     let assets: Vec<_> = packages
         .iter()

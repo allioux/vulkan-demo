@@ -14,15 +14,16 @@ use std::sync::Arc;
 use eyre::{Result, WrapErr};
 use update::{Next, Settings};
 
-const LATEST_RELEASE: &str =
-    "https://api.github.com/repos/allioux/vulkan-playground/releases/latest";
+/// The repository's number stays the same when the repository or its owner is renamed, and
+/// nobody else can take it over.
+const LATEST_RELEASE: &str = "https://api.github.com/repositories/846109241/releases/latest";
 
 #[cfg(target_os = "windows")]
-const PACKAGES: [&str; 2] = ["game-windows.zip", "demo-windows.exe"];
+const PACKAGES: [&str; 2] = ["demo-windows.zip", "launcher-windows.exe"];
 #[cfg(target_os = "macos")]
-const PACKAGES: [&str; 2] = ["game-macos.zip", "demo-macos.zip"];
+const PACKAGES: [&str; 2] = ["demo-macos.zip", "launcher-macos.zip"];
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const PACKAGES: [&str; 2] = ["game-linux.zip", "demo-linux.zip"];
+const PACKAGES: [&str; 2] = ["demo-linux.zip", "launcher-linux.zip"];
 
 fn main() -> Result<()> {
     let arguments: Vec<_> = env::args().skip(1).collect();

@@ -6,11 +6,11 @@ A Vulkan 1.4 rendering engine in Rust, with a demo that flies through a map.
 
 ## Play without building
 
-Download the launcher from the
-[latest release](https://github.com/allioux/vulkan-playground/releases/latest):
-`demo-windows.exe`, `demo-macos.zip`, or `demo-linux.zip`. It keeps itself
-and the game, which it puts in a `demo-files` folder next to it, up to date. It
-works offline once the game is installed.
+Download the launcher from the [latest
+release](https://github.com/allioux/vulkan-demo/releases/latest):
+`launcher-windows.exe`, `launcher-macos.zip`, or `launcher-linux.zip`. It keeps
+itself and the game, which it puts in a `demo-files` folder next to it, up to
+date. It works offline once the game is installed.
 
 ## Publish a version
 
@@ -18,8 +18,8 @@ Push a tag that starts with `v`. GitHub Actions then builds the game and the
 launcher for each system and publishes them, unless one of the builds fails.
 
 ```sh
-git tag v0.0.2
-git push origin v0.0.2
+git tag v0.0.3
+git push origin v0.0.3
 ```
 
 ## Requirements
