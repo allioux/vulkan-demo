@@ -764,7 +764,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "demo"
-version = "0.1.0"
+version = "0.0.6"
 dependencies = [
  "egui",
  "egui-winit",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.1.0"
+version = "0.0.6"
 dependencies = [
  "ash",
  "ash-window",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "engine-test"
-version = "0.1.0"
+version = "0.0.6"
 dependencies = [
  "engine",
  "eyre",
@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "0.1.0"
+version = "0.0.6"
 dependencies = [
  "eframe",
  "eyre",

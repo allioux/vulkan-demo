@@ -18,8 +18,8 @@ Push a tag that starts with `v`. GitHub Actions then builds the game and the
 launcher for each system and publishes them, unless one of the builds fails.
 
 ```sh
-git tag v0.0.4
-git push origin v0.0.4
+git tag v0.0.6
+git push origin v0.0.6
 ```
 
 ## Requirements
