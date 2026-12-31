@@ -21,6 +21,13 @@ vk-mem = "0.5"
 engine = { path = "crates/engine" }
 winit = "0.30.12"
 
+# Unoptimized image decoding makes maps take about 20 seconds to load.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
 [patch.crates-io]
 ash = { git = "ssh://git@github.com/ash-rs/ash.git", rev = "262b731dca440eba411f2abd70cbfc3c7edec0d2" }
 ash-window = { git = "ssh://git@github.com/ash-rs/ash.git", rev = "262b731dca440eba411f2abd70cbfc3c7edec0d2" }
