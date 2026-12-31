@@ -17,7 +17,7 @@ Windows (64-bit)
   Extract the whole ZIP first, then open demo.exe. If Windows shows
   "Windows protected your PC", choose More info, then Run anyway.
 
-macOS 12 or later (Apple silicon and Intel)
+macOS 26 or later (Apple silicon)
   Open demo.app. macOS blocks it the first time, because it is not signed by
   a registered developer. Open System Settings > Privacy & Security, scroll
   down, and choose Open Anyway.

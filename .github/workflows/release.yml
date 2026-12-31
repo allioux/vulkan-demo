@@ -94,11 +94,11 @@ jobs:
           if-no-files-found: error
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-26
     env:
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
-      MOLTENVK: https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
-      MOLTENVK_SHA256: f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+      MACOSX_DEPLOYMENT_TARGET: "26.0"
+      VULKAN_SDK_VERSION: 1.4.370.0
+      VULKAN_SDK_SHA256: 9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348
     steps:
       - uses: actions/checkout@v7
         with:
@@ -107,19 +107,23 @@ jobs:
         run: |
           git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
           command -v ninja || brew install ninja
-          rustup toolchain install "$RUST_VERSION" --profile minimal \
-            --target aarch64-apple-darwin,x86_64-apple-darwin
-          # macOS has no Vulkan, so the game links to MoltenVK and ships it.
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          # macOS has no Vulkan, so the game ships the KosmicKrisp driver and the loader.
           mkdir -p target/vulkan
-          curl -sSfL "$MOLTENVK" -o target/vulkan/moltenvk.tar
-          echo "$MOLTENVK_SHA256  target/vulkan/moltenvk.tar" | shasum -a 256 -c -
-          tar -C target/vulkan -xf target/vulkan/moltenvk.tar
-          cp target/vulkan/MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib \
-            target/vulkan/libvulkan.dylib
-          export RUSTFLAGS="-L native=$PWD/target/vulkan -C link-arg=-Wl,-rpath,@executable_path/../Frameworks"
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo "+$RUST_VERSION" build --release --locked -p demo -p launcher --target "$target"
-          done
+          installer="vulkansdk-macos-$VULKAN_SDK_VERSION"
+          curl -sSfL --retry 3 -o target/vulkan/sdk.zip \
+            "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/mac/$installer.zip"
+          echo "$VULKAN_SDK_SHA256  target/vulkan/sdk.zip" | shasum -a 256 -c -
+          ditto -x -k target/vulkan/sdk.zip target/vulkan
+          program="vulkansdk-macOS-$VULKAN_SDK_VERSION"
+          "target/vulkan/$program.app/Contents/MacOS/$program" --root "$PWD/target/vulkan/sdk" \
+            --accept-licenses --default-answer --confirm-command install copy_only=1
+          # The SDK has its own shaderc, so only the loader goes on the search path.
+          mkdir target/vulkan/lib
+          cp target/vulkan/sdk/macOS/lib/libvulkan.dylib target/vulkan/lib/
+          export RUSTFLAGS="-L native=$PWD/target/vulkan/lib -C link-arg=-Wl,-rpath,@executable_path/../Frameworks"
+          cargo "+$RUST_VERSION" build --release --locked -p demo -p launcher \
+            --target aarch64-apple-darwin
       - name: Package
         run: |
           if [ -n "$RELEASE_TAG" ]; then
@@ -128,21 +132,25 @@ jobs:
             done
           fi
           contents=dist/demo/demo.app/Contents
-          mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
-          lipo -create -output "$contents/MacOS/demo" target/*-apple-darwin/release/demo
+          mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/vulkan/icd.d"
+          cp target/aarch64-apple-darwin/release/demo "$contents/MacOS/"
           cp packaging/macos/Info.plist "$contents/"
           cp -R crates/demo/assets "$contents/Resources/"
-          cp target/vulkan/libvulkan.dylib "$contents/Frameworks/libMoltenVK.dylib"
-          cp target/vulkan/MoltenVK/LICENSE "$contents/Resources/MoltenVK-LICENSE.txt"
+          lipo -thin arm64 -output "$contents/Frameworks/libvulkan.1.dylib" \
+            target/vulkan/lib/libvulkan.dylib
+          cp target/vulkan/sdk/macOS/lib/libvulkan_kosmickrisp.dylib "$contents/Frameworks/"
+          cp packaging/macos/libkosmickrisp_icd.json "$contents/Resources/vulkan/icd.d/"
+          cp packaging/macos/vulkan-licenses.txt "$contents/Resources/"
           cp packaging/readme.txt dist/demo/
           otool -L "$contents/MacOS/demo"
-          otool -L "$contents/MacOS/demo" | grep -q "@rpath/libMoltenVK.dylib"
+          otool -L "$contents/MacOS/demo" | grep -q "@rpath/libvulkan.1.dylib"
           codesign --force --deep --sign - dist/demo/demo.app
           codesign --verify --deep --strict dist/demo/demo.app
+          "$contents/MacOS/demo" --help > /dev/null
           ditto -c -k --keepParent dist/demo demo-macos.zip
           contents=dist/launcher.app/Contents
           mkdir -p "$contents/MacOS"
-          lipo -create -output "$contents/MacOS/launcher" target/*-apple-darwin/release/launcher
+          cp target/aarch64-apple-darwin/release/launcher "$contents/MacOS/"
           cp packaging/macos/Launcher.plist "$contents/Info.plist"
           codesign --force --sign - dist/launcher.app
           codesign --verify --strict dist/launcher.app
@@ -176,8 +184,8 @@ jobs:
 
           - **Windows:** `launcher-windows.exe`. If Windows shows a warning, choose
             **More info**, then **Run anyway**.
-          - **macOS 12 or later:** `launcher-macos.zip`. macOS blocks it the first time:
-            open **System Settings > Privacy & Security** and choose **Open Anyway**.
+          - **macOS 26 or later, Apple silicon:** `launcher-macos.zip`. macOS blocks it the
+            first time: open **System Settings > Privacy & Security** and choose **Open Anyway**.
             Allow access to the folder if macOS asks for it.
           - **Linux:** `launcher-linux.zip`. Extract it and run `./launcher`.
 
