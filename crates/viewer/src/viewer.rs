@@ -55,6 +55,7 @@ impl Viewer {
             textures,
             materials,
             instances,
+            sounds: _,
         } = map;
         let meshes: Vec<MeshId> = meshes
             .into_iter()

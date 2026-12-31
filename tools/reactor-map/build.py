@@ -14,6 +14,7 @@ import numpy as np
 from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).parent))
+import emitters  # noqa: E402
 import kit as kitlib  # noqa: E402
 import layout  # noqa: E402
 import palette  # noqa: E402
@@ -799,6 +800,7 @@ class Glb:
             f.write(struct.pack("<4sII", b"glTF", 2, size))
             f.write(struct.pack("<I4s", len(head), b"JSON") + head)
             f.write(struct.pack("<I4s", len(blob), b"BIN\0") + blob)
+        emitters.place(path)
         log(f"wrote {path}: {size / 1e6:.1f} MB")
 
 

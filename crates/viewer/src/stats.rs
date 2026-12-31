@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use engine::RenderStats;
 
+use crate::audio::Volume;
+
 /// Averages make the numbers readable, so the text changes only a few times per second.
 const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -40,7 +42,7 @@ impl StatsOverlay {
         self.reset();
     }
 
-    pub(crate) fn show(&self, ui: &egui::Ui) {
+    pub(crate) fn show(&self, ui: &egui::Ui, volume: Option<&mut Volume>) {
         if !self.visible {
             return;
         }
@@ -59,6 +61,15 @@ impl StatsOverlay {
                     .monospace()
                     .color(egui::Color32::WHITE);
                 ui.add(egui::Label::new(text).extend().selectable(false));
+                if let Some(volume) = volume {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut volume.muted, "Mute");
+                        let slider = egui::Slider::new(&mut volume.level, 0.0..=1.0)
+                            .show_value(false)
+                            .text("Volume");
+                        ui.add_enabled(!volume.muted, slider);
+                    });
+                }
             });
     }
 

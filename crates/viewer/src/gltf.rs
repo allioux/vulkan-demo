@@ -19,6 +19,23 @@ pub(crate) struct MapData {
     pub(crate) textures: Vec<TextureData>,
     pub(crate) materials: Vec<MapMaterial>,
     pub(crate) instances: Vec<MapInstance>,
+    pub(crate) sounds: Vec<MapSound>,
+}
+
+/// A looping sound placed in the map.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MapSound {
+    pub(crate) name: String,
+    pub(crate) position: [f32; 3],
+    /// Distances at which the sound is loudest and silent. `None` plays it everywhere.
+    pub(crate) range: Option<(f32, f32)>,
+}
+
+/// Custom node properties that place a sound. Other properties are ignored.
+#[derive(serde::Deserialize)]
+struct SoundProperties {
+    sound: Option<String>,
+    sound_range: Option<[f32; 2]>,
 }
 
 #[derive(Debug)]
@@ -108,6 +125,8 @@ pub(crate) enum ImportError {
     ImageData { texture: usize },
     #[error("Node {node} uses unsupported skinning")]
     SkinnedNode { node: usize },
+    #[error("Node {node} has invalid sound properties: {reason}")]
+    NodeSound { node: usize, reason: String },
     #[error("Node {node} has a non-finite transform")]
     NodeTransform { node: usize },
 }
@@ -167,9 +186,10 @@ fn import_document(
         .or_else(|| document.scenes().next())
         .ok_or(ImportError::NoScene)?;
     let mut instances = Vec::new();
+    let mut sounds = Vec::new();
     let conversion = yup_to_zup();
     for node in scene.nodes() {
-        visit_node(node, &conversion, &bindings, &mut instances)?;
+        visit_node(node, &conversion, &bindings, &mut instances, &mut sounds)?;
     }
 
     Ok(MapData {
@@ -177,6 +197,7 @@ fn import_document(
         textures,
         materials,
         instances,
+        sounds,
     })
 }
 
@@ -468,6 +489,42 @@ fn import_primitive(
     Ok(MeshData { vertices, indices })
 }
 
+fn node_sound(node: &Node<'_>, world: &Mat4) -> Result<Option<MapSound>> {
+    let invalid = |reason: &str| ImportError::NodeSound {
+        node: node.index(),
+        reason: reason.to_owned(),
+    };
+    let Some(extras) = node.extras() else {
+        return Ok(None);
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(extras.get()).map_err(|error| invalid(&error.to_string()))?;
+    if value.get("sound").is_none() {
+        return Ok(None);
+    }
+    let properties: SoundProperties =
+        serde_json::from_value(value).map_err(|error| invalid(&error.to_string()))?;
+    let Some(name) = properties.sound else {
+        return Ok(None);
+    };
+    // The name becomes a file name, so it must not be able to leave the sound directory.
+    let allowed = |character: char| character.is_ascii_alphanumeric() || "_-".contains(character);
+    if name.is_empty() || !name.chars().all(allowed) {
+        return Err(invalid(
+            "the name can only use letters, digits, `_`, and `-`",
+        ));
+    }
+    let range = properties.sound_range.map(|[near, far]| (near, far));
+    if range.is_some_and(|(near, far)| !(near >= 0.0 && far > near && far.is_finite())) {
+        return Err(invalid("the range must be two increasing distances"));
+    }
+    Ok(Some(MapSound {
+        name,
+        position: [world[(0, 3)], world[(1, 3)], world[(2, 3)]],
+        range,
+    }))
+}
+
 fn yup_to_zup() -> Mat4 {
     Mat4::new(
         1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
@@ -485,6 +542,7 @@ fn visit_node(
     parent: &Mat4,
     bindings: &[Vec<PrimitiveBinding>],
     instances: &mut Vec<MapInstance>,
+    sounds: &mut Vec<MapSound>,
 ) -> Result<()> {
     if node.skin().is_some() {
         return Err(ImportError::SkinnedNode { node: node.index() });
@@ -506,8 +564,9 @@ fn visit_node(
             });
         }
     }
+    sounds.extend(node_sound(&node, &world)?);
     for child in node.children() {
-        visit_node(child, &world, bindings, instances)?;
+        visit_node(child, &world, bindings, instances, sounds)?;
     }
     Ok(())
 }

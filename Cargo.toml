@@ -12,11 +12,15 @@ ash-window = "0.13"
 eyre = "0.6"
 egui = { version = "0.38", features = ["default_fonts"] }
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "wayland", "x11"] }
-gltf = { version = "1.4.1", default-features = false, features = ["import", "utils"] }
+gltf = { version = "1.4.1", default-features = false, features = ["extras", "import", "utils"] }
 image = "0.25.8"
+kira = { version = "0.12.6", default-features = false, features = ["cpal", "flac"] }
+mint = "0.5"
 nalgebra-glm = "0.21.0"
 shaderc = "0.10.1"
 rspirv = "=0.13.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 thiserror = "2.0"
 tobj = "4.0.3"
 vk-mem = "0.5"

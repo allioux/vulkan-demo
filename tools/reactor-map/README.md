@@ -11,6 +11,7 @@ Pillow and NumPy, and the Noto Sans Condensed Black font.
 | `textures.py` | Procedural panels, signs, screens, sky, planets       |
 | `palette.py`  | Colours and surface kinds of the painted style        |
 | `painted.py`  | Painted textures                                      |
+| `emitters.py` | Sounds placed in the maps                             |
 | `build.py`    | Materials, preview renders, baking, GLB export        |
 
 ## Prepare the textures
@@ -49,6 +50,13 @@ blender -b --python tools/reactor-map/build.py -- --style painted \
 ```
 
 Rebuild both together, because a test compares their geometry.
+
+To change only the sounds, edit `emitters.py`. This needs neither Blender nor a
+new bake:
+
+```sh
+python3 tools/reactor-map/emitters.py crates/viewer/assets/reactor_*.glb
+```
 
 `--style photo` still builds the earlier photographic look. No bundled map uses
 it, and it needs six Poly Haven textures (CC0), saved as `NAME_Diffuse.jpg` in

@@ -231,6 +231,11 @@ fn loads_reactor_maps_with_matching_geometry() {
     let [lit, tiled] = ["reactor_painted_lit.glb", "reactor_painted.glb"].map(load_without_images);
     assert!(index_count(&lit) > 0);
     assert_eq!(index_count(&lit), index_count(&tiled));
+    assert_eq!(lit.sounds, tiled.sounds);
+    let reactor = lit.sounds.iter().find(|sound| sound.name == "reactor");
+    let reactor = reactor.expect("the map places the reactor sound");
+    assert_eq!(reactor.position, [0.0, 17.0, 4.0]);
+    assert_eq!(reactor.range, Some((4.0, 40.0)));
     assert!(tiled.materials.iter().any(|material| {
         material.base_color_texture != 0 && material.sampler.address_mode == AddressMode::Repeat
     }));

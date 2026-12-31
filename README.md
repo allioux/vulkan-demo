@@ -10,8 +10,10 @@ viewer.
 - A Rust toolchain, crates.io access, and GitHub SSH access for pinned Git
   dependencies.
 - A Vulkan 1.4 loader and physical-device driver.
-- [Git LFS](https://git-lfs.com) for the maps; run `git lfs pull` if you cloned
-  without it.
+- On Linux, the ALSA development files (`alsa-lib-devel` on Fedora,
+  `libasound2-dev` on Debian and Ubuntu).
+- [Git LFS](https://git-lfs.com) for the maps and sounds; run `git lfs pull`
+  if you cloned without it.
 - Optionally, the Vulkan validation layer for debug runs.
 
 ## Run the viewer
@@ -35,6 +37,9 @@ All are versions of the same industrial space station. See
 
 WASD moves, Q/E moves down/up, and Shift increases speed. Click to capture the
 mouse; Escape releases it, and a second Escape exits.
+
+M mutes the sound, and the performance window has a volume slider. The map places
+its own sounds, so they get louder as you approach their source.
 
 F3 shows or hides the performance window: frame rate, GPU time per frame, video
 memory used and available to the viewer, draw calls, and triangles. The GPU

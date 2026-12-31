@@ -17,3 +17,16 @@ and `TANGENT` attributes. It lists the lamps used by the bake as
 area lamps are approximated by wide spots, so expect to rescale them. Its lamps
 and screens also have a base color, so they stay visible without emissive
 support. Expect shimmering until the renderer supports mipmaps.
+
+The maps also place their sounds, as nodes with these custom properties:
+
+- `sound`: the name of a file in `sounds/`, without its extension.
+- `sound_range`: the distances in metres at which the sound is loudest and
+  silent. Without it, the sound is heard everywhere.
+
+`tools/reactor-map/emitters.py` lists them.
+
+## Sounds
+
+The loops in `sounds/` are synthesized by `tools/sounds/generate.py`. They use
+no recordings.

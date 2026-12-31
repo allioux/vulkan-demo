@@ -44,9 +44,14 @@ impl Gui {
         }
     }
 
-    /// Forwards an event and returns whether the interface used it.
+    /// Forwards an event and returns whether the interface used it. A slider keeps the
+    /// keyboard focus after a click, so only text fields block the viewer's keys.
     pub(crate) fn window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
-        self.input.on_window_event(window, event).consumed
+        let consumed = self.input.on_window_event(window, event).consumed;
+        match event {
+            WindowEvent::KeyboardInput { .. } => self.context.text_edit_focused(),
+            _ => consumed,
+        }
     }
 
     /// Whether the pointer is over, or dragging, a part of the interface.

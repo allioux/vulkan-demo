@@ -1,3 +1,4 @@
+mod audio;
 mod camera_controller;
 mod cli;
 mod gltf;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use audio::Audio;
 use camera_controller::ControlKey;
 use eyre::{Report, Result, WrapErr};
 use gui::Gui;
@@ -50,11 +52,27 @@ fn control_key(event: &KeyEvent) -> Option<ControlKey> {
     }
 }
 
+/// The viewer stays usable without sound.
+fn start_audio(sounds: &[gltf::MapSound], camera: &engine::Camera) -> Option<Audio> {
+    if sounds.is_empty() {
+        return None;
+    }
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sounds");
+    match Audio::new(sounds, &directory, camera) {
+        Ok(audio) => Some(audio),
+        Err(error) => {
+            eprintln!("Continuing without sound: {error:#}");
+            None
+        }
+    }
+}
+
 struct Application {
     renderer: Option<Renderer>,
     viewer: Option<Viewer>,
     gui: Option<Gui>,
     stats: Option<StatsOverlay>,
+    audio: Option<Audio>,
     window: Option<Arc<Window>>,
     map_path: PathBuf,
     failure: Option<Report>,
@@ -71,6 +89,7 @@ impl Application {
             viewer: None,
             gui: None,
             stats: None,
+            audio: None,
             window: None,
             map_path,
             failure: None,
@@ -132,6 +151,18 @@ impl Application {
         {
             if let Some(stats) = self.stats.as_mut() {
                 stats.toggle();
+            }
+            return;
+        }
+
+        if event.state == ElementState::Pressed
+            && !event.repeat
+            && event.physical_key == PhysicalKey::Code(KeyCode::KeyM)
+        {
+            if let Some(audio) = self.audio.as_mut() {
+                let mut volume = audio.volume();
+                volume.muted = !volume.muted;
+                audio.set_volume(volume);
             }
             return;
         }
@@ -214,6 +245,7 @@ impl Application {
             shaders,
             map,
         } = assets;
+        let sounds = map.sounds.clone();
         let result: Result<(Renderer, Viewer)> = (|| {
             let mut renderer = Renderer::new(window, config)?;
             let instance_info = renderer.instance_info();
@@ -257,6 +289,7 @@ impl Application {
         match result {
             Ok((renderer, viewer)) => {
                 self.stats = Some(StatsOverlay::new(renderer.device_info().name.clone()));
+                self.audio = start_audio(&sounds, &viewer.controller.camera());
                 self.renderer = Some(renderer);
                 self.viewer = Some(viewer);
             }
@@ -277,9 +310,18 @@ impl Application {
             if stats.add_frame(delta, renderer.gpu_frame_time()) {
                 stats.refresh(&renderer.stats());
             }
-            gui.run(window, renderer, self.cursor_grabbed, |ui| stats.show(ui))?;
+            let mut volume = self.audio.as_ref().map(Audio::volume);
+            gui.run(window, renderer, self.cursor_grabbed, |ui| {
+                stats.show(ui, volume.as_mut());
+            })?;
+            if let (Some(audio), Some(volume)) = (self.audio.as_mut(), volume) {
+                audio.set_volume(volume);
+            }
         }
         viewer.controller.update(delta);
+        if let Some(audio) = self.audio.as_mut() {
+            audio.follow(&viewer.controller.camera());
+        }
         renderer.sync_scene(viewer.scene())?;
         // On Wayland, this delays the next redraw until the compositor wants a new frame.
         // Other platforms ignore it.
@@ -370,7 +412,7 @@ impl ApplicationHandler for Application {
         };
         println!("Controls: WASD move, Q/E down/up, Shift for speed.");
         println!("Click to capture the mouse; Esc releases it, then Esc again exits.");
-        println!("F3 shows or hides the performance window.");
+        println!("F3 shows or hides the performance window. M mutes the sound.");
         self.gui = Some(Gui::new(&window));
         self.window = Some(window);
         self.initialize(event_loop);
