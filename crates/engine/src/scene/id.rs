@@ -47,6 +47,10 @@ resource_id!(
 resource_id!(NodeId, "Opaque identifier for a node in a CPU-owned scene.");
 resource_id!(TextureId, "Opaque identifier for a renderer-owned texture.");
 resource_id!(
+    UiTextureId,
+    "Opaque identifier for a renderer-owned user-interface texture."
+);
+resource_id!(
     ShaderProgramId,
     "Opaque identifier for a renderer-owned shader program."
 );

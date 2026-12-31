@@ -1,7 +1,9 @@
 mod camera_controller;
 mod cli;
 mod gltf;
+mod gui;
 mod retry;
+mod stats;
 mod viewer;
 
 use std::path::{Path, PathBuf};
@@ -10,7 +12,9 @@ use std::time::Instant;
 
 use camera_controller::ControlKey;
 use eyre::{Report, Result, WrapErr};
+use gui::Gui;
 use retry::RetryState;
+use stats::StatsOverlay;
 use viewer::{Viewer, ViewerAssets};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -49,6 +53,8 @@ fn control_key(event: &KeyEvent) -> Option<ControlKey> {
 struct Application {
     renderer: Option<Renderer>,
     viewer: Option<Viewer>,
+    gui: Option<Gui>,
+    stats: Option<StatsOverlay>,
     window: Option<Arc<Window>>,
     map_path: PathBuf,
     failure: Option<Report>,
@@ -63,6 +69,8 @@ impl Application {
         Application {
             renderer: None,
             viewer: None,
+            gui: None,
+            stats: None,
             window: None,
             map_path,
             failure: None,
@@ -114,6 +122,16 @@ impl Application {
                 self.release_cursor();
             } else {
                 event_loop.exit();
+            }
+            return;
+        }
+
+        if event.state == ElementState::Pressed
+            && !event.repeat
+            && event.physical_key == PhysicalKey::Code(KeyCode::F3)
+        {
+            if let Some(stats) = self.stats.as_mut() {
+                stats.toggle();
             }
             return;
         }
@@ -238,6 +256,7 @@ impl Application {
         })();
         match result {
             Ok((renderer, viewer)) => {
+                self.stats = Some(StatsOverlay::new(renderer.device_info().name.clone()));
                 self.renderer = Some(renderer);
                 self.viewer = Some(viewer);
             }
@@ -252,6 +271,14 @@ impl Application {
         let (Some(renderer), Some(viewer)) = (self.renderer.as_mut(), self.viewer.as_mut()) else {
             return Ok(FrameStatus::Suspended);
         };
+        if let (Some(window), Some(gui), Some(stats)) =
+            (&self.window, &mut self.gui, &mut self.stats)
+        {
+            if stats.add_frame(delta, renderer.gpu_frame_time()) {
+                stats.refresh(&renderer.stats());
+            }
+            gui.run(window, renderer, self.cursor_grabbed, |ui| stats.show(ui))?;
+        }
         viewer.controller.update(delta);
         renderer.sync_scene(viewer.scene())?;
         renderer.render(&viewer.controller.camera())
@@ -337,6 +364,8 @@ impl ApplicationHandler for Application {
         };
         println!("Controls: WASD move, Q/E down/up, Shift for speed.");
         println!("Click to capture the mouse; Esc releases it, then Esc again exits.");
+        println!("F3 shows or hides the performance window.");
+        self.gui = Some(Gui::new(&window));
         self.window = Some(window);
         self.initialize(event_loop);
     }
@@ -347,8 +376,24 @@ impl ApplicationHandler for Application {
         _window_id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        // The interface gets no input while the mouse is captured, only window changes.
+        let is_input = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. }
+        );
+        let used_by_gui = !(is_input && self.cursor_grabbed)
+            && match (&self.window, &mut self.gui) {
+                (Some(window), Some(gui)) => gui.window_event(window, &event),
+                _ => false,
+            };
         match event {
-            WindowEvent::KeyboardInput { event, .. } => {
+            // Releases always reach the controller, so that no key stays pressed.
+            WindowEvent::KeyboardInput { event, .. }
+                if !used_by_gui || event.state == ElementState::Released =>
+            {
                 self.keyboard_input(event_loop, &event);
             }
             WindowEvent::MouseInput {
@@ -356,7 +401,8 @@ impl ApplicationHandler for Application {
                 button: MouseButton::Left,
                 ..
             } => {
-                if !self.cursor_grabbed {
+                let over_gui = self.gui.as_ref().is_some_and(Gui::wants_pointer);
+                if !self.cursor_grabbed && !over_gui {
                     self.capture_cursor();
                 }
             }

@@ -6,11 +6,13 @@ mod validation;
 
 pub use error::{ReflectionError, RenderError, VulkanError};
 pub use renderer::{
-    DeviceInfo, FrameStatus, InstanceInfo, Renderer, RendererConfig, VulkanVersion,
+    DeviceInfo, FrameStatus, InstanceInfo, MemoryUsage, RenderStats, Renderer, RendererConfig,
+    VulkanVersion,
 };
 pub use scene::{
     AddressMode, Camera, Filter, MaterialDesc, MaterialId, MeshData, MeshId, NodeId, ObjectDesc,
     ObjectId, SamplerDesc, Scene, ShaderInterface, ShaderProgramId, ShaderSet, ShaderSource,
-    TextureData, TextureFormat, TextureId, Transform, Vertex,
+    TextureData, TextureFormat, TextureId, Transform, UiDraw, UiFrame, UiTextureId, UiVertex,
+    Vertex,
 };
 pub use validation::ValidationLog;

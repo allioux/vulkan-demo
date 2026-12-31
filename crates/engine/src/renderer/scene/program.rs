@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ash::vk;
 
 use crate::backend::objects::{DescriptorSetLayout, Pipeline, PipelineLayout};
-use crate::backend::{Base, PipelineDescriptor};
+use crate::backend::{Base, Blend, PipelineDescriptor};
 use crate::error::{RenderError, Result, VkResultExt};
 use crate::renderer::resources::create_shader_module;
 use crate::scene::{ShaderInterface, ShaderSet, ShaderStage};
@@ -77,6 +77,8 @@ impl GpuProgram {
                     pipeline_layout: pipeline_layout.handle(),
                     vertex_input_info,
                     shader_stages_info: &shader_stages_info,
+                    depth_test: true,
+                    blend: Blend::Alpha,
                 })?,
                 &pipeline_layout,
             );

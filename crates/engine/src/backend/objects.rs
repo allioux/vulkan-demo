@@ -25,6 +25,7 @@ device_handle!(
     destroy_descriptor_set_layout
 );
 device_handle!(PipelineLayout, vk::PipelineLayout, destroy_pipeline_layout);
+device_handle!(QueryPool, vk::QueryPool, destroy_query_pool);
 device_handle!(Sampler, vk::Sampler, destroy_sampler);
 device_handle!(ShaderModule, vk::ShaderModule, destroy_shader_module);
 

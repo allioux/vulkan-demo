@@ -10,6 +10,8 @@ edition = "2024"
 ash = { version = "0.38", features = ["linked"] }
 ash-window = "0.13"
 eyre = "0.6"
+egui = { version = "0.38", features = ["default_fonts"] }
+egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "wayland", "x11"] }
 gltf = { version = "1.4.1", default-features = false, features = ["import", "utils"] }
 image = "0.25.8"
 nalgebra-glm = "0.21.0"

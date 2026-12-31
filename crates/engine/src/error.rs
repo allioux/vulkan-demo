@@ -5,7 +5,7 @@ use std::num::TryFromIntError;
 
 use ash::vk;
 
-use crate::scene::{MaterialId, MeshId, ObjectId, ShaderProgramId, TextureId};
+use crate::scene::{MaterialId, MeshId, ObjectId, ShaderProgramId, TextureId, UiTextureId};
 
 /// A Vulkan status code without exposing the backend type in the public API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +71,12 @@ pub enum RenderError {
     MeshStillReferenced(MeshId),
     #[error("Cannot destroy texture {0:?}: it is still referenced by a material")]
     TextureStillReferenced(TextureId),
+    #[error("Invalid user-interface texture ID: {0:?}")]
+    InvalidUiTextureId(UiTextureId),
+    #[error("Cannot destroy user-interface texture {0:?}: the current frame uses it")]
+    UiTextureStillReferenced(UiTextureId),
+    #[error("A user-interface index is outside its buffer")]
+    UiIndexOutOfBounds,
     #[error("Cannot destroy material {0:?}: it is still referenced by an object")]
     MaterialStillReferenced(MaterialId),
     #[error("Cannot destroy shader program {0:?}: it is still referenced by a material")]
@@ -260,6 +266,8 @@ pub enum RenderError {
     CreateCommandPool(#[source] VulkanError),
     #[error("Failed to allocate Vulkan command buffers: {0}")]
     AllocateCommandBuffers(#[source] VulkanError),
+    #[error("Failed to create the Vulkan query pool: {0}")]
+    CreateQueryPool(#[source] VulkanError),
     #[error("Failed to create the Vulkan sampler: {0}")]
     CreateSampler(#[source] VulkanError),
     #[error("Failed to create the Vulkan descriptor pool: {0}")]

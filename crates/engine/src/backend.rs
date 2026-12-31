@@ -9,7 +9,7 @@ use winit::{raw_window_handle::HasDisplayHandle, window::Window};
 
 pub use commands::SingleTimeCommandBuffer;
 pub(crate) use commands::wait_allows_cleanup;
-pub use device_data::DeviceData;
+pub use device_data::{DeviceData, MemoryUsage};
 pub use image::{Image, ImageDescriptor, ImageView};
 pub use info::{DeviceInfo, InstanceInfo, VulkanVersion};
 pub use surface_data::SurfaceData;
@@ -47,6 +47,29 @@ pub(crate) struct DrawCommand {
     pub(crate) descriptor_set: vk::DescriptorSet,
 }
 
+/// User-interface triangles drawn after the scene, without depth testing.
+pub(crate) struct UiPass {
+    pub(crate) pipeline: vk::Pipeline,
+    pub(crate) pipeline_layout: vk::PipelineLayout,
+    pub(crate) vertices: vk::Buffer,
+    pub(crate) indices: vk::Buffer,
+    pub(crate) commands: Vec<UiCommand>,
+}
+
+pub(crate) struct UiCommand {
+    pub(crate) descriptor_set: vk::DescriptorSet,
+    pub(crate) scissor: vk::Rect2D,
+    pub(crate) first_index: u32,
+    pub(crate) index_count: u32,
+}
+
+/// Queries that bracket all of a frame's commands.
+pub(crate) struct FrameTimestamps {
+    pub(crate) pool: vk::QueryPool,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+}
+
 fn f32_bytes(values: &[f32]) -> &[u8] {
     // SAFETY: A float slice exposes contiguous, initialized f32 values. Reading
     // their representation as bytes is valid for exactly this length.
@@ -63,6 +86,16 @@ pub struct PipelineDescriptor<'a> {
     pub pipeline_layout: vk::PipelineLayout,
     pub vertex_input_info: vk::PipelineVertexInputStateCreateInfo<'a>,
     pub shader_stages_info: &'a [vk::PipelineShaderStageCreateInfo<'a>],
+    /// Tests and writes depth. User interfaces disable it to draw over the scene.
+    pub depth_test: bool,
+    pub blend: Blend,
+}
+
+/// How a fragment is combined with the color behind it.
+#[derive(Clone, Copy)]
+pub enum Blend {
+    Alpha,
+    PremultipliedAlpha,
 }
 
 #[derive(Clone, Copy)]
@@ -357,6 +390,8 @@ impl Base {
         image: vk::Image,
         image_view: vk::ImageView,
         draws: &[DrawCommand],
+        ui: Option<&UiPass>,
+        timestamps: Option<&FrameTimestamps>,
     ) -> Result<()> {
         unsafe {
             let device = &self.device_data.device;
@@ -368,6 +403,18 @@ impl Base {
             device
                 .begin_command_buffer(command_buffer, &command_buffer_begin_info)
                 .map_vk(RenderError::BeginCommandBuffer)?;
+
+            if let Some(timestamps) = timestamps {
+                device.cmd_reset_query_pool(command_buffer, timestamps.pool, timestamps.start, 2);
+                // The submission waits for the swapchain image at this stage. An earlier
+                // stage would count that wait as GPU work.
+                device.cmd_write_timestamp2(
+                    command_buffer,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    timestamps.pool,
+                    timestamps.start,
+                );
+            }
 
             let mut bound_pipeline = None;
 
@@ -480,6 +527,9 @@ impl Base {
                 );
                 device.cmd_draw_indexed(command_buffer, draw.index_count, 1, 0, 0, 0);
             }
+            if let Some(ui) = ui {
+                self.record_ui(command_buffer, ui);
+            }
             device.cmd_end_rendering(command_buffer);
 
             self.transition_image_layout(
@@ -489,11 +539,57 @@ impl Base {
                 TransitionImageLayoutDesc::COLOR_ATTACHMENT_TO_PRESENT,
             );
 
+            if let Some(timestamps) = timestamps {
+                device.cmd_write_timestamp2(
+                    command_buffer,
+                    vk::PipelineStageFlags2::ALL_COMMANDS,
+                    timestamps.pool,
+                    timestamps.end,
+                );
+            }
+
             device
                 .end_command_buffer(command_buffer)
                 .map_vk(RenderError::EndCommandBuffer)?;
 
             Ok(())
+        }
+    }
+
+    fn record_ui(&self, command_buffer: vk::CommandBuffer, ui: &UiPass) {
+        let device = &self.device_data.device;
+        let extent = self.device_data.surface_extent;
+        let bind_point = vk::PipelineBindPoint::GRAPHICS;
+        unsafe {
+            device.cmd_bind_pipeline(command_buffer, bind_point, ui.pipeline);
+            device.cmd_bind_vertex_buffers(command_buffer, 0, &[ui.vertices], &[0]);
+            device.cmd_bind_index_buffer(command_buffer, ui.indices, 0, vk::IndexType::UINT32);
+            device.cmd_push_constants(
+                command_buffer,
+                ui.pipeline_layout,
+                vk::ShaderStageFlags::VERTEX,
+                0,
+                f32_bytes(&[extent.width as f32, extent.height as f32]),
+            );
+            for command in &ui.commands {
+                device.cmd_set_scissor(command_buffer, 0, std::slice::from_ref(&command.scissor));
+                device.cmd_bind_descriptor_sets(
+                    command_buffer,
+                    bind_point,
+                    ui.pipeline_layout,
+                    0,
+                    &[command.descriptor_set],
+                    &[],
+                );
+                device.cmd_draw_indexed(
+                    command_buffer,
+                    command.index_count,
+                    1,
+                    command.first_index,
+                    0,
+                    0,
+                );
+            }
         }
     }
 
@@ -531,7 +627,10 @@ impl Base {
             let color_blend_attachment_info = vk::PipelineColorBlendAttachmentState::default()
                 .color_write_mask(vk::ColorComponentFlags::RGBA)
                 .blend_enable(true)
-                .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .src_color_blend_factor(match pipeline_desc.blend {
+                    Blend::Alpha => vk::BlendFactor::SRC_ALPHA,
+                    Blend::PremultipliedAlpha => vk::BlendFactor::ONE,
+                })
                 .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .color_blend_op(vk::BlendOp::ADD)
                 .src_alpha_blend_factor(vk::BlendFactor::ONE)
@@ -555,8 +654,8 @@ impl Base {
                 vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
             let depth_stencil_info = vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(true)
-                .depth_write_enable(true)
+                .depth_test_enable(pipeline_desc.depth_test)
+                .depth_write_enable(pipeline_desc.depth_test)
                 .depth_compare_op(vk::CompareOp::LESS)
                 .depth_bounds_test_enable(false)
                 .stencil_test_enable(false);

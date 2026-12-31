@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ash::vk;
 
 use crate::backend::objects::CommandPool;
-use crate::backend::{Base, DrawCommand, Texture, upload_textures};
+use crate::backend::{Base, DrawCommand, FrameTimestamps, Texture, UiPass, upload_textures};
 use crate::error::{RenderError, Result};
 use crate::renderer::retirement::RetirementQueue;
 use crate::scene::store::ResourceStore;
@@ -25,6 +25,13 @@ use material::GpuMaterial;
 use mesh::GpuMesh;
 use program::GpuProgram;
 use sync::{SceneOps, SceneSync, sync_scene as synchronize_scene};
+
+/// Scene work recorded for one frame, without the user interface.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DrawCounts {
+    pub(crate) draw_calls: usize,
+    pub(crate) triangles: usize,
+}
 
 struct GpuResources {
     // Objects own no Vulkan resources; they name a mesh and a material.
@@ -336,14 +343,22 @@ impl GpuScene {
         command_buffer: vk::CommandBuffer,
         image_index: usize,
         frame_index: usize,
-    ) -> Result<()> {
+        ui: Option<&UiPass>,
+        timestamps: Option<&FrameTimestamps>,
+    ) -> Result<DrawCounts> {
         let draws = self.collect_forward_draws(frame_index);
         base.record_command_buffer(
             command_buffer,
             base.swapchain_data.images[image_index],
             base.swapchain_data.image_views[image_index].view,
             &draws,
-        )
+            ui,
+            timestamps,
+        )?;
+        Ok(DrawCounts {
+            draw_calls: draws.len(),
+            triangles: draws.iter().map(|draw| draw.index_count as usize / 3).sum(),
+        })
     }
 
     pub(crate) fn update_camera_uniform(

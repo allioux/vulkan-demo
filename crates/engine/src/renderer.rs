@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, sync::Arc};
+use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
 use ash::vk;
 use winit::dpi::PhysicalSize;
@@ -9,24 +9,29 @@ use crate::backend::{Base, wait_allows_cleanup};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
 use crate::scene::{
     Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, Scene,
-    ShaderInterface, ShaderProgramId, ShaderSet, TextureData, TextureId, Transform,
+    ShaderInterface, ShaderProgramId, ShaderSet, TextureData, TextureId, Transform, UiFrame,
+    UiTextureId,
 };
 use crate::validation::ValidationLog;
 
 pub(crate) mod frame;
+mod gpu_timer;
 pub(crate) mod resources;
 pub(crate) mod retirement;
 pub(crate) mod scene;
+mod ui;
 
-pub use crate::backend::{DeviceInfo, InstanceInfo, VulkanVersion};
+pub use crate::backend::{DeviceInfo, InstanceInfo, MemoryUsage, VulkanVersion};
 pub use frame::FrameStatus;
 use frame::{
     FrameState, PresentAction, complete_recreation, is_fatal_recreation_error, present_action,
 };
+use gpu_timer::GpuTimer;
 use resources::{
     create_command_resources, create_frame_synchronization, create_render_finished_semaphores,
 };
-use scene::GpuScene;
+use scene::{DrawCounts, GpuScene};
+use ui::UiRenderer;
 
 fn is_transient_reclaim_error(error: &RenderError) -> bool {
     // A poisoned renderer cannot be recovered by retrying reclamation.
@@ -41,6 +46,23 @@ struct PreparedFrame {
 enum AcquiredFrame {
     Image { image_index: u32, suboptimal: bool },
     Status(FrameStatus),
+}
+
+/// Measurements of recent rendering work.
+#[derive(Clone, Copy, Debug)]
+pub struct RenderStats {
+    /// GPU time between the start and the end of the latest measured frame. `None` before
+    /// the first measurement, or without timestamp support.
+    pub gpu_frame_time: Option<Duration>,
+    /// `None` when the driver does not report memory budgets.
+    pub memory: Option<MemoryUsage>,
+    /// Draw calls of the latest recorded frame, without the user interface.
+    pub draw_calls: usize,
+    /// Triangles submitted in the latest recorded frame, without the user interface.
+    pub triangles: usize,
+    /// Size of the rendered image in pixels.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Renderer-wide configuration.
@@ -69,6 +91,9 @@ pub struct Renderer {
     // every child resource releases its device and instance references first.
     command_buffers: CommandBufferList,
     scene: GpuScene,
+    ui: UiRenderer,
+    gpu_timer: Option<GpuTimer>,
+    draw_counts: DrawCounts,
     command_pool: Arc<CommandPool>,
     image_available_semaphores: SemaphoreList,
     render_finished_semaphores: SemaphoreList,
@@ -87,12 +112,17 @@ impl Renderer {
         let (command_pool, command_buffers) = create_command_resources(&base, in_flight_frames)?;
 
         let scene = GpuScene::new(&base, in_flight_frames)?;
+        let ui = UiRenderer::new(&base, in_flight_frames)?;
+        let gpu_timer = GpuTimer::new(&base, in_flight_frames)?;
         let (image_available_semaphores, render_finished_semaphores, in_flight_fences) =
             create_frame_synchronization(&base, in_flight_frames)?;
 
         Ok(Self {
             command_buffers,
             scene,
+            ui,
+            gpu_timer,
+            draw_counts: DrawCounts::default(),
             command_pool,
             image_available_semaphores,
             render_finished_semaphores,
@@ -124,12 +154,49 @@ impl Renderer {
         &self.base.device_data.device_info
     }
 
+    /// Returns the GPU time of the latest measured frame, without querying the driver.
+    pub fn gpu_frame_time(&self) -> Option<Duration> {
+        self.gpu_timer.as_ref().and_then(GpuTimer::latest)
+    }
+
+    /// Returns measurements of recent frames. Memory usage is queried from the driver.
+    pub fn stats(&self) -> RenderStats {
+        let device_data = &self.base.device_data;
+        RenderStats {
+            gpu_frame_time: self.gpu_frame_time(),
+            memory: device_data.memory_usage(&self.base.instance),
+            draw_calls: self.draw_counts.draw_calls,
+            triangles: self.draw_counts.triangles,
+            width: device_data.surface_extent.width,
+            height: device_data.surface_extent.height,
+        }
+    }
+
+    /// Uploads a texture for user-interface triangles.
+    pub fn create_ui_texture(&mut self, data: TextureData) -> Result<UiTextureId> {
+        self.reclaim_completed_slots()?;
+        self.ui.create_texture(&self.base, &self.command_pool, data)
+    }
+
+    /// Destroys a texture that the current [`UiFrame`] does not use. Frames in flight keep it
+    /// alive until they complete.
+    pub fn destroy_ui_texture(&mut self, id: UiTextureId) -> Result<()> {
+        self.frame.ensure_usable()?;
+        self.ui.destroy_texture(id)
+    }
+
+    /// Replaces the user interface drawn over every later frame.
+    pub fn set_ui(&mut self, frame: UiFrame) -> Result<()> {
+        self.ui.set_frame(frame)
+    }
+
     fn reclaim_completed_slots(&mut self) -> Result<()> {
         self.frame.ensure_usable()?;
         let device = &self.base.device_data.device;
         let command_buffers = &self.command_buffers;
         let in_flight_fences = &self.in_flight_fences;
         let scene = &mut self.scene;
+        let ui = &mut self.ui;
         retirement::reclaim_completed_slots(
             in_flight_fences.len(),
             |frame_index| {
@@ -145,7 +212,10 @@ impl Renderer {
                 }
                 .map_vk(RenderError::ResetCommandBuffer)
             },
-            |frame_index| scene.reclaim_slot(frame_index),
+            |frame_index| {
+                scene.reclaim_slot(frame_index);
+                ui.reclaim_slot(frame_index);
+            },
         )
     }
 
@@ -330,6 +400,10 @@ impl Renderer {
                 .map_vk(RenderError::ResetCommandBuffer)?;
 
             self.scene.reclaim_slot(frame_index);
+            self.ui.reclaim_slot(frame_index);
+            if let Some(timer) = &mut self.gpu_timer {
+                timer.collect(&self.base, frame_index);
+            }
 
             let acquire_image_result = self
                 .base
@@ -359,11 +433,20 @@ impl Renderer {
     }
 
     fn record_frame(&mut self, prepared: &PreparedFrame, image_index: u32) -> Result<()> {
-        self.scene.record_forward_pass(
+        let frame_index = prepared.frame_index;
+        let extent = self.base.device_data.surface_extent;
+        let ui = self.ui.prepare(&self.base, frame_index, extent)?;
+        let timestamps = self
+            .gpu_timer
+            .as_mut()
+            .map(|timer| timer.record(frame_index));
+        self.draw_counts = self.scene.record_forward_pass(
             &self.base,
-            self.command_buffers[prepared.frame_index],
+            self.command_buffers[frame_index],
             image_index as usize,
-            prepared.frame_index,
+            frame_index,
+            ui.as_ref(),
+            timestamps.as_ref(),
         )?;
         self.scene
             .update_camera_uniform(&prepared.camera_uniform, prepared.frame_index)

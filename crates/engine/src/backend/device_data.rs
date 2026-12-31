@@ -1,9 +1,9 @@
 use std::ffi::CStr;
 use std::sync::Arc;
 
-use ash::khr::{self};
 use ash::vk;
 use ash::vk::TaggedStructure;
+use ash::{ext, khr};
 
 use super::SurfaceData;
 use super::capabilities;
@@ -22,6 +22,28 @@ pub struct DeviceData {
     pub surface_extent: vk::Extent2D,
     pub surface_format_khr: vk::SurfaceFormatKHR,
     pub host_image_copy: bool,
+    /// Zero when the queue does not support timestamps.
+    pub timestamp_valid_bits: u32,
+    memory_budget: bool,
+}
+
+/// Device-local memory, in bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemoryUsage {
+    /// Memory used by this process, including the driver's own allocations.
+    pub used: u64,
+    /// Memory this process can use before the system runs short. It changes with
+    /// the needs of other programs.
+    pub budget: u64,
+}
+
+struct SelectedDevice {
+    physical_device: vk::PhysicalDevice,
+    queue_family_index: u32,
+    timestamp_valid_bits: u32,
+    portability_subset: bool,
+    host_image_copy: bool,
+    memory_budget: bool,
 }
 
 // Returns the optional host-image-copy support when all required features are present.
@@ -51,7 +73,7 @@ fn select_physical_device(
     instance: &ash::Instance,
     surface: vk::SurfaceKHR,
     surface_extension: &khr::surface::Instance,
-) -> Result<(vk::PhysicalDevice, u32, bool, bool)> {
+) -> Result<SelectedDevice> {
     let physical_devices = unsafe { instance.enumerate_physical_devices() }
         .map_vk(RenderError::EnumeratePhysicalDevices)?;
 
@@ -66,8 +88,6 @@ fn select_physical_device(
         if !capabilities::has_extension(&extensions, khr::swapchain::NAME) {
             continue;
         }
-        let use_portability_subset =
-            capabilities::has_extension(&extensions, PORTABILITY_SUBSET_NAME);
 
         let Some(host_image_copy) = query_required_features(instance, physical_device) else {
             continue;
@@ -89,12 +109,20 @@ fn select_physical_device(
             }
             .map_vk(RenderError::GetPhysicalDeviceSurfaceSupport)?;
             if surface_support {
-                return Ok((
+                return Ok(SelectedDevice {
                     physical_device,
-                    index as u32,
-                    use_portability_subset,
+                    queue_family_index: index as u32,
+                    timestamp_valid_bits: queue_family.timestamp_valid_bits,
+                    portability_subset: capabilities::has_extension(
+                        &extensions,
+                        PORTABILITY_SUBSET_NAME,
+                    ),
                     host_image_copy,
-                ));
+                    memory_budget: capabilities::has_extension(
+                        &extensions,
+                        ext::memory_budget::NAME,
+                    ),
+                });
             }
         }
     }
@@ -109,16 +137,25 @@ impl DeviceData {
         extent: vk::Extent2D,
     ) -> Result<DeviceData> {
         unsafe {
-            let (physical_device, queue_family_index, use_portability_subset, host_image_copy) =
-                select_physical_device(
-                    instance.as_ref(),
-                    surface_data.surface,
-                    &surface_data.surface_extension,
-                )?;
+            let SelectedDevice {
+                physical_device,
+                queue_family_index,
+                timestamp_valid_bits,
+                portability_subset,
+                host_image_copy,
+                memory_budget,
+            } = select_physical_device(
+                instance.as_ref(),
+                surface_data.surface,
+                &surface_data.surface_extension,
+            )?;
 
             let mut enabled_extension_names = vec![khr::swapchain::NAME.as_ptr()];
-            if use_portability_subset {
+            if portability_subset {
                 enabled_extension_names.push(PORTABILITY_SUBSET_NAME.as_ptr());
+            }
+            if memory_budget {
+                enabled_extension_names.push(ext::memory_budget::NAME.as_ptr());
             }
 
             let mut dynamic_rendering_feature =
@@ -195,7 +232,34 @@ impl DeviceData {
                 surface_extent,
                 surface_format_khr,
                 host_image_copy,
+                timestamp_valid_bits,
+                memory_budget,
             })
         }
+    }
+
+    /// Returns `None` when the driver does not report memory budgets.
+    pub fn memory_usage(&self, instance: &Instance) -> Option<MemoryUsage> {
+        if !self.memory_budget {
+            return None;
+        }
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push(&mut budget);
+        unsafe {
+            instance.get_physical_device_memory_properties2(self.physical_device, &mut properties);
+        }
+        let memory = properties.memory_properties;
+        let heaps = memory
+            .memory_heaps
+            .iter()
+            .take(memory.memory_heap_count as usize);
+        let mut usage = MemoryUsage { used: 0, budget: 0 };
+        for (index, heap) in heaps.enumerate() {
+            if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                usage.used += budget.heap_usage[index];
+                usage.budget += budget.heap_budget[index];
+            }
+        }
+        Some(usage)
     }
 }

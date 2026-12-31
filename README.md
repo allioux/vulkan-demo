@@ -36,6 +36,11 @@ All are versions of the same industrial space station. See
 WASD moves, Q/E moves down/up, and Shift increases speed. Click to capture the
 mouse; Escape releases it, and a second Escape exits.
 
+F3 shows or hides the performance window: frame rate, GPU time per frame, video
+memory used and available to the viewer, draw calls, and triangles. The GPU
+percentage is the share of each frame spent on the viewer's own work, not the
+total load of the graphics card.
+
 The importer accepts a restricted, opaque, unlit glTF subset. Unsupported or
 invalid input produces an actionable error.
 
