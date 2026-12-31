@@ -18,6 +18,8 @@ pub struct SamplerDesc {
     pub mag_filter: Filter,
     pub address_mode: AddressMode,
     pub anisotropy: bool,
+    /// Filter used between mip levels, or `None` to sample only the base level.
+    pub mipmap_filter: Option<Filter>,
 }
 
 impl Default for SamplerDesc {
@@ -27,6 +29,7 @@ impl Default for SamplerDesc {
             mag_filter: Filter::Linear,
             address_mode: AddressMode::Repeat,
             anisotropy: true,
+            mipmap_filter: None,
         }
     }
 }
@@ -53,6 +56,7 @@ mod tests {
                 mag_filter: Filter::Linear,
                 address_mode: AddressMode::Repeat,
                 anisotropy: true,
+                mipmap_filter: None,
             }
         );
     }

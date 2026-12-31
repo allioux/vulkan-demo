@@ -30,7 +30,7 @@ impl GpuMaterial {
         texture: &Texture,
         camera_buffers: &CameraBuffers,
     ) -> Result<Self> {
-        let sampler = create_sampler(base, desc.sampler)?;
+        let sampler = create_sampler(base, desc.sampler, texture.level_count())?;
         let (descriptor_pool, descriptor_sets) =
             create_descriptor_sets(base, layout, &sampler, texture, camera_buffers)?;
         Ok(Self {
@@ -61,11 +61,12 @@ impl GpuMaterial {
     }
 }
 
-fn create_sampler(base: &Base, sampler: SamplerDesc) -> Result<Arc<Sampler>> {
+fn create_sampler(base: &Base, sampler: SamplerDesc, level_count: u32) -> Result<Arc<Sampler>> {
     let properties = unsafe {
         base.instance
             .get_physical_device_properties(base.device_data.physical_device)
     };
+    let (mipmap_mode, max_lod) = mipmap_settings(sampler.mipmap_filter, level_count);
     let sampler_info = vk::SamplerCreateInfo::default()
         .mag_filter(filter(sampler.mag_filter))
         .min_filter(filter(sampler.min_filter))
@@ -78,12 +79,10 @@ fn create_sampler(base: &Base, sampler: SamplerDesc) -> Result<Arc<Sampler>> {
         .unnormalized_coordinates(false)
         .compare_enable(false)
         .compare_op(vk::CompareOp::ALWAYS)
-        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+        .mipmap_mode(mipmap_mode)
         .mip_lod_bias(0.0)
         .min_lod(0.0)
-        // A positive max LOD is required for minification filter selection.
-        // The Vulkan spec suggests 0.25 for non-mipmapped GL filters.
-        .max_lod(0.25);
+        .max_lod(max_lod);
 
     Ok(Sampler::new(
         &base.device_data.device,
@@ -149,6 +148,29 @@ fn create_descriptor_sets(
     Ok((descriptor_pool, descriptor_sets))
 }
 
+fn mipmap_settings(filter: Option<Filter>, level_count: u32) -> (vk::SamplerMipmapMode, f32) {
+    match filter {
+        Some(filter) => {
+            let max_lod = if level_count > 1 {
+                (level_count - 1) as f32
+            } else {
+                0.25
+            };
+            (mipmap_mode(filter), max_lod)
+        }
+        // A positive max LOD keeps minification active. NEAREST mip selection
+        // at 0.25 still uses only level zero, like a non-mipmapped GL filter.
+        None => (vk::SamplerMipmapMode::NEAREST, 0.25),
+    }
+}
+
+fn mipmap_mode(value: Filter) -> vk::SamplerMipmapMode {
+    match value {
+        Filter::Nearest => vk::SamplerMipmapMode::NEAREST,
+        Filter::Linear => vk::SamplerMipmapMode::LINEAR,
+    }
+}
+
 fn filter(value: Filter) -> vk::Filter {
     match value {
         Filter::Nearest => vk::Filter::NEAREST,
@@ -160,5 +182,40 @@ fn address_mode(value: AddressMode) -> vk::SamplerAddressMode {
     match value {
         AddressMode::Repeat => vk::SamplerAddressMode::REPEAT,
         AddressMode::ClampToEdge => vk::SamplerAddressMode::CLAMP_TO_EDGE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ash::vk;
+
+    use super::{Filter, mipmap_settings};
+
+    #[test]
+    fn non_mipmapped_sampling_stays_on_the_base_level() {
+        assert_eq!(
+            mipmap_settings(None, 8),
+            (vk::SamplerMipmapMode::NEAREST, 0.25)
+        );
+    }
+
+    #[test]
+    fn mipmapped_sampling_uses_the_available_chain() {
+        assert_eq!(
+            mipmap_settings(Some(Filter::Linear), 4),
+            (vk::SamplerMipmapMode::LINEAR, 3.0)
+        );
+        assert_eq!(
+            mipmap_settings(Some(Filter::Nearest), 4),
+            (vk::SamplerMipmapMode::NEAREST, 3.0)
+        );
+    }
+
+    #[test]
+    fn single_level_textures_keep_minification_active() {
+        assert_eq!(
+            mipmap_settings(Some(Filter::Linear), 1),
+            (vk::SamplerMipmapMode::LINEAR, 0.25)
+        );
     }
 }

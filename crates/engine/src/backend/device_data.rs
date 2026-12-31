@@ -21,7 +21,6 @@ pub struct DeviceData {
     pub queue_family_index: u32,
     pub surface_extent: vk::Extent2D,
     pub surface_format_khr: vk::SurfaceFormatKHR,
-    pub host_image_copy: bool,
     /// Zero when the queue does not support timestamps.
     pub timestamp_valid_bits: u32,
     memory_budget: bool,
@@ -42,30 +41,25 @@ struct SelectedDevice {
     queue_family_index: u32,
     timestamp_valid_bits: u32,
     portability_subset: bool,
-    host_image_copy: bool,
     memory_budget: bool,
 }
 
-// Returns the optional host-image-copy support when all required features are present.
-fn query_required_features(
+fn required_features_supported(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
-) -> Option<bool> {
+) -> bool {
     unsafe {
         let features = instance.get_physical_device_features(physical_device);
         let mut dynamic_rendering = vk::PhysicalDeviceDynamicRenderingFeatures::default();
         let mut synchronization2 = vk::PhysicalDeviceSynchronization2Features::default();
-        let mut host_image_copy = vk::PhysicalDeviceHostImageCopyFeatures::default();
         let mut features2 = vk::PhysicalDeviceFeatures2::default()
             .push(&mut dynamic_rendering)
-            .push(&mut synchronization2)
-            .push(&mut host_image_copy);
+            .push(&mut synchronization2);
         instance.get_physical_device_features2(physical_device, &mut features2);
 
-        (features.sampler_anisotropy == vk::TRUE
+        features.sampler_anisotropy == vk::TRUE
             && dynamic_rendering.dynamic_rendering == vk::TRUE
-            && synchronization2.synchronization2 == vk::TRUE)
-            .then_some(host_image_copy.host_image_copy == vk::TRUE)
+            && synchronization2.synchronization2 == vk::TRUE
     }
 }
 
@@ -89,9 +83,9 @@ fn select_physical_device(
             continue;
         }
 
-        let Some(host_image_copy) = query_required_features(instance, physical_device) else {
+        if !required_features_supported(instance, physical_device) {
             continue;
-        };
+        }
 
         let queue_families =
             unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
@@ -117,7 +111,6 @@ fn select_physical_device(
                         &extensions,
                         PORTABILITY_SUBSET_NAME,
                     ),
-                    host_image_copy,
                     memory_budget: capabilities::has_extension(
                         &extensions,
                         ext::memory_budget::NAME,
@@ -142,7 +135,6 @@ impl DeviceData {
                 queue_family_index,
                 timestamp_valid_bits,
                 portability_subset,
-                host_image_copy,
                 memory_budget,
             } = select_physical_device(
                 instance.as_ref(),
@@ -162,23 +154,18 @@ impl DeviceData {
                 vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
             let mut synchronization2_feature =
                 vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
-            let mut host_image_copy_feature =
-                vk::PhysicalDeviceHostImageCopyFeatures::default().host_image_copy(host_image_copy);
             let enabled_features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(true);
 
             let queue_create_info = vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(queue_family_index)
                 .queue_priorities(&[1.0]);
 
-            let mut device_create_info = vk::DeviceCreateInfo::default()
+            let device_create_info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(std::slice::from_ref(&queue_create_info))
                 .enabled_extension_names(&enabled_extension_names)
                 .enabled_features(&enabled_features)
                 .push(&mut dynamic_rendering_feature)
                 .push(&mut synchronization2_feature);
-            if host_image_copy {
-                device_create_info = device_create_info.push(&mut host_image_copy_feature);
-            }
 
             let device = Device::new(
                 instance
@@ -231,7 +218,6 @@ impl DeviceData {
                 queue_family_index,
                 surface_extent,
                 surface_format_khr,
-                host_image_copy,
                 timestamp_valid_bits,
                 memory_budget,
             })

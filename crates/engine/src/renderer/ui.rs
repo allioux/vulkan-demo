@@ -60,7 +60,12 @@ impl UiRenderer {
             .mag_filter(vk::Filter::LINEAR)
             .min_filter(vk::Filter::LINEAR)
             .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE);
+            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            // UI textures intentionally sample only their base level. The
+            // positive max LOD keeps minification active without selecting level 1.
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .min_lod(0.0)
+            .max_lod(0.25);
         let sampler = Sampler::new(
             device,
             unsafe { device.create_sampler(&sampler_info, None) }

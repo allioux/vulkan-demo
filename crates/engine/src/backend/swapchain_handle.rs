@@ -52,7 +52,7 @@ impl SwapchainImageView {
         format: vk::Format,
         aspect_flags: vk::ImageAspectFlags,
     ) -> VkResult<Self> {
-        let view = create_image_view(&swapchain.device, image, format, aspect_flags)?;
+        let view = create_image_view(&swapchain.device, image, format, aspect_flags, 1)?;
         Ok(Self {
             device: Arc::clone(&swapchain.device),
             _swapchain: Arc::clone(swapchain),

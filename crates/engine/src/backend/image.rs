@@ -1,3 +1,4 @@
+use std::cmp;
 use std::sync::Arc;
 
 use ash::{VkResult, vk};
@@ -12,12 +13,14 @@ pub struct ImageDescriptor {
     pub tiling: vk::ImageTiling,
     pub usage: vk::ImageUsageFlags,
     pub properties: vk::MemoryPropertyFlags,
+    pub mip_levels: u32,
 }
 
 pub struct Image {
     allocator: Arc<Allocator>,
     pub(crate) image: vk::Image,
     allocation: vk_mem::Allocation,
+    mip_levels: u32,
 }
 
 impl Image {
@@ -28,12 +31,13 @@ impl Image {
             tiling,
             usage,
             properties,
+            mip_levels,
         } = descriptor;
 
         let image_info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .extent(extent)
-            .mip_levels(1)
+            .mip_levels(mip_levels)
             .array_layers(1)
             .format(format)
             .tiling(tiling)
@@ -54,7 +58,19 @@ impl Image {
             allocator,
             image,
             allocation,
+            mip_levels,
         })
+    }
+
+    pub(crate) fn mip_levels(width: u32, height: u32) -> Option<u32> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some(cmp::max(width, height).ilog2() + 1)
+    }
+
+    pub(crate) fn level_count(&self) -> u32 {
+        self.mip_levels
     }
 }
 
@@ -81,7 +97,13 @@ impl ImageView {
         format: vk::Format,
         aspect_flags: vk::ImageAspectFlags,
     ) -> VkResult<Self> {
-        let view = create_image_view(device, image.image, format, aspect_flags)?;
+        let view = create_image_view(
+            device,
+            image.image,
+            format,
+            aspect_flags,
+            image.level_count(),
+        )?;
         Ok(Self {
             device: Arc::clone(device),
             image,
@@ -103,11 +125,12 @@ pub(crate) fn create_image_view(
     image: vk::Image,
     format: vk::Format,
     aspect_flags: vk::ImageAspectFlags,
+    mip_levels: u32,
 ) -> VkResult<vk::ImageView> {
     let subresource_range = vk::ImageSubresourceRange::default()
         .aspect_mask(aspect_flags)
         .base_mip_level(0)
-        .level_count(1)
+        .level_count(mip_levels)
         .base_array_layer(0)
         .layer_count(1);
 
@@ -118,4 +141,35 @@ pub(crate) fn create_image_view(
         .subresource_range(subresource_range);
 
     unsafe { device.create_image_view(&image_view_info, None) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Image;
+
+    #[test]
+    fn single_texel_has_one_mip_level() {
+        assert_eq!(Image::mip_levels(1, 1), Some(1));
+    }
+
+    #[test]
+    fn counts_rectangular_and_non_power_of_two_textures() {
+        assert_eq!(Image::mip_levels(3, 3), Some(2));
+        assert_eq!(Image::mip_levels(5, 9), Some(4));
+        assert_eq!(Image::mip_levels(1024, 1), Some(11));
+        assert_eq!(Image::mip_levels(1, 1024), Some(11));
+    }
+
+    #[test]
+    fn mip_count_does_not_round_through_floats() {
+        assert_eq!(Image::mip_levels(33_554_431, 1), Some(25));
+        assert_eq!(Image::mip_levels(u32::MAX, 1), Some(32));
+    }
+
+    #[test]
+    fn zero_dimensions_have_no_mip_chain() {
+        assert_eq!(Image::mip_levels(0, 0), None);
+        assert_eq!(Image::mip_levels(0, 1), None);
+        assert_eq!(Image::mip_levels(1, 0), None);
+    }
 }

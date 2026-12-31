@@ -223,10 +223,6 @@ pub enum RenderError {
     #[error("Failed to get surface capabilities during swapchain recreation: {0}")]
     GetRecreateSurfaceCapabilities(#[source] VulkanError),
 
-    #[error("Failed to transition host-copy images: {0}")]
-    TransitionHostImageLayout(#[source] VulkanError),
-    #[error("Failed to copy pixels to a host image: {0}")]
-    CopyHostImage(#[source] VulkanError),
     #[error("Texture extent must be nonzero")]
     ZeroTextureExtent,
     #[error(
@@ -249,6 +245,10 @@ pub enum RenderError {
     BeginTextureUpload(#[source] VulkanError),
     #[error("Failed to submit texture-upload commands: {0}")]
     EndTextureUpload(#[source] VulkanError),
+    #[error("Texture format {0:?} does not support the required sampling and transfer operations")]
+    TextureFormatUnsupported(vk::Format),
+    #[error("Texture format {0:?} does not support linear blit mipmap generation")]
+    MipmapGenerationUnsupported(vk::Format),
     #[error("Vulkan returned no uploaded texture")]
     NoUploadedTexture,
 

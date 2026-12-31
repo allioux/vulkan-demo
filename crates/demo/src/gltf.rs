@@ -299,6 +299,7 @@ fn import_sampler(sampler: &Sampler<'_>, texture: usize) -> Result<SamplerDesc> 
         mag_filter,
         address_mode,
         anisotropy: false,
+        mipmap_filter: None,
     })
 }
 

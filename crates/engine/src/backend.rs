@@ -117,6 +117,22 @@ impl TransitionImageLayoutDesc {
         src_stage_mask: vk::PipelineStageFlags2::TOP_OF_PIPE,
         dst_stage_mask: vk::PipelineStageFlags2::TRANSFER,
     };
+    pub const TRANSFER_DST_TO_TRANSFER_SRC: Self = Self {
+        old_layout: vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        new_layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        src_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
+        dst_access_mask: vk::AccessFlags2::TRANSFER_READ,
+        src_stage_mask: vk::PipelineStageFlags2::TRANSFER,
+        dst_stage_mask: vk::PipelineStageFlags2::TRANSFER,
+    };
+    pub const TRANSFER_SRC_TO_SHADER_READ: Self = Self {
+        old_layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        new_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        src_access_mask: vk::AccessFlags2::TRANSFER_READ,
+        dst_access_mask: vk::AccessFlags2::SHADER_READ,
+        src_stage_mask: vk::PipelineStageFlags2::TRANSFER,
+        dst_stage_mask: vk::PipelineStageFlags2::FRAGMENT_SHADER,
+    };
     pub const TRANSFER_DST_TO_SHADER_READ: Self = Self {
         old_layout: vk::ImageLayout::TRANSFER_DST_OPTIMAL,
         new_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -473,6 +489,7 @@ impl Base {
                 image,
                 vk::ImageAspectFlags::COLOR,
                 TransitionImageLayoutDesc::UNDEFINED_TO_COLOR_ATTACHMENT,
+                1,
             );
 
             if let Some(data) = self.depth_buffering_data.as_ref() {
@@ -483,6 +500,7 @@ impl Base {
                     data.view.image.image,
                     data.aspect_mask,
                     TransitionImageLayoutDesc::depth_attachment(),
+                    1,
                 );
             }
 
@@ -537,6 +555,7 @@ impl Base {
                 image,
                 vk::ImageAspectFlags::COLOR,
                 TransitionImageLayoutDesc::COLOR_ATTACHMENT_TO_PRESENT,
+                1,
             );
 
             if let Some(timestamps) = timestamps {
@@ -788,6 +807,26 @@ impl Base {
         image: vk::Image,
         aspect_mask: vk::ImageAspectFlags,
         transition_image_layout_desc: TransitionImageLayoutDesc,
+        mip_levels: u32,
+    ) {
+        self.transition_image_layout_range(
+            command_buffer,
+            image,
+            aspect_mask,
+            transition_image_layout_desc,
+            0,
+            mip_levels,
+        );
+    }
+
+    pub(crate) fn transition_image_layout_range(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        image: vk::Image,
+        aspect_mask: vk::ImageAspectFlags,
+        transition_image_layout_desc: TransitionImageLayoutDesc,
+        base_mip_level: u32,
+        level_count: u32,
     ) {
         let TransitionImageLayoutDesc {
             old_layout,
@@ -800,8 +839,8 @@ impl Base {
 
         let subresource_range = vk::ImageSubresourceRange::default()
             .aspect_mask(aspect_mask)
-            .base_mip_level(0)
-            .level_count(1)
+            .base_mip_level(base_mip_level)
+            .level_count(level_count)
             .base_array_layer(0)
             .layer_count(1);
 
@@ -816,6 +855,7 @@ impl Base {
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .image(image)
             .subresource_range(subresource_range);
+
         let dependency_info = vk::DependencyInfo::default()
             .image_memory_barriers(std::slice::from_ref(&image_memory_barrier));
 
@@ -858,11 +898,7 @@ impl Base {
         }
     }
 
-    pub fn supports_host_image_copy(&self, format: vk::Format) -> bool {
-        if !self.device_data.host_image_copy {
-            return false;
-        }
-
+    pub fn optimal_format_features(&self, format: vk::Format) -> vk::FormatFeatureFlags2 {
         let mut properties3 = vk::FormatProperties3::default();
         let mut properties2 = vk::FormatProperties2::default().push(&mut properties3);
         unsafe {
@@ -873,9 +909,7 @@ impl Base {
             );
         }
 
-        properties3
-            .optimal_tiling_features
-            .contains(vk::FormatFeatureFlags2::HOST_IMAGE_TRANSFER)
+        properties3.optimal_tiling_features
     }
 
     pub fn find_supported_format(
@@ -926,6 +960,7 @@ impl Base {
             tiling: vk::ImageTiling::OPTIMAL,
             properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
             usage: vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            mip_levels: 1,
         })?;
         let aspect_mask = depth_aspect_mask(depth_format);
         let view = ImageView::new(

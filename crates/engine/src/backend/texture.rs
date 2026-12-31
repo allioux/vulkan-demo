@@ -21,15 +21,14 @@ impl Texture {
     pub fn layout(&self) -> vk::ImageLayout {
         self.layout
     }
-}
 
-enum UploadSource {
-    Staging(Buffer),
-    Host(Vec<u8>),
+    pub fn level_count(&self) -> u32 {
+        self.view.image.level_count()
+    }
 }
 
 struct PendingTexture {
-    source: UploadSource,
+    staging_buffer: Buffer,
     image: Image,
     extent: vk::Extent3D,
     format: vk::Format,
@@ -44,113 +43,54 @@ fn vulkan_format(format: TextureFormat) -> vk::Format {
     }
 }
 
-fn upload_host_textures(base: &Base, pending_textures: &[PendingTexture]) -> Result<()> {
-    let host_textures: Vec<_> = pending_textures
-        .iter()
-        .filter_map(|pending| match &pending.source {
-            UploadSource::Host(pixels) => Some((pending, pixels)),
-            UploadSource::Staging(_) => None,
-        })
-        .collect();
-    if host_textures.is_empty() {
-        return Ok(());
-    }
-
-    let transitions: Vec<_> = host_textures
-        .iter()
-        .map(|(pending, _)| {
-            vk::HostImageLayoutTransitionInfo::default()
-                .image(pending.image.image)
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .new_layout(vk::ImageLayout::GENERAL)
-                .subresource_range(
-                    vk::ImageSubresourceRange::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .base_mip_level(0)
-                        .level_count(1)
-                        .base_array_layer(0)
-                        .layer_count(1),
-                )
-        })
-        .collect();
-    let device = &base.device_data.device;
-    unsafe {
-        device
-            .transition_image_layout(&transitions)
-            .map_vk(RenderError::TransitionHostImageLayout)?;
-    }
-
-    for (pending, pixels) in host_textures {
-        let region = vk::MemoryToImageCopy::default()
-            .host_pointer(pixels.as_ptr().cast())
-            .memory_row_length(0)
-            .memory_image_height(0)
-            .image_subresource(
-                vk::ImageSubresourceLayers::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .mip_level(0)
-                    .base_array_layer(0)
-                    .layer_count(1),
-            )
-            .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
-            .image_extent(pending.extent);
-        let copy_info = vk::CopyMemoryToImageInfo::default()
-            .dst_image(pending.image.image)
-            .dst_image_layout(vk::ImageLayout::GENERAL)
-            .regions(std::slice::from_ref(&region));
-
-        unsafe {
-            device
-                .copy_memory_to_image(&copy_info)
-                .map_vk(RenderError::CopyHostImage)?;
-        }
-    }
-
-    Ok(())
-}
-
 fn upload_staged_textures(
     base: &Base,
     command_pool: &Arc<CommandPool>,
     pending_textures: &[PendingTexture],
 ) -> Result<()> {
-    let staged_textures: Vec<_> = pending_textures
-        .iter()
-        .filter_map(|pending| match &pending.source {
-            UploadSource::Staging(buffer) => Some((pending, buffer)),
-            UploadSource::Host(_) => None,
-        })
-        .collect();
-    if staged_textures.is_empty() {
+    if pending_textures.is_empty() {
         return Ok(());
     }
 
     let command_buffer = base
         .begin_single_time_commands(command_pool)
         .map_vk(RenderError::BeginTextureUpload)?;
-    for (pending, staging_buffer) in staged_textures {
+    for pending in pending_textures {
         let image = pending.image.image;
+        let mip_levels = pending.image.level_count();
         base.transition_image_layout(
             command_buffer.handle(),
             image,
             vk::ImageAspectFlags::COLOR,
             TransitionImageLayoutDesc::UNDEFINED_TO_TRANSFER_DST,
+            mip_levels,
         );
         base.record_copy_buffer_to_image(
             command_buffer.handle(),
-            staging_buffer,
+            &pending.staging_buffer,
             image,
             pending.extent,
         );
-        base.transition_image_layout(
+        generate_mipmaps(
+            base,
             command_buffer.handle(),
             image,
+            pending.extent.width,
+            pending.extent.height,
+            mip_levels,
             vk::ImageAspectFlags::COLOR,
-            TransitionImageLayoutDesc::TRANSFER_DST_TO_SHADER_READ,
-        );
+        )?;
     }
     base.end_single_time_commands(command_buffer)
         .map_vk(RenderError::EndTextureUpload)
+}
+
+fn texture_usage(mip_levels: u32) -> vk::ImageUsageFlags {
+    let mut usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
+    if mip_levels > 1 {
+        usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+    }
+    usage
 }
 
 fn prepare_texture(base: &Base, data: TextureData) -> Result<PendingTexture> {
@@ -160,37 +100,37 @@ fn prepare_texture(base: &Base, data: TextureData) -> Result<PendingTexture> {
         depth: 1,
     };
     let format = vulkan_format(data.format);
-    let create_image = |usage| {
-        base.create_image(ImageDescriptor {
-            extent,
-            format,
-            tiling: vk::ImageTiling::OPTIMAL,
-            usage: usage | vk::ImageUsageFlags::SAMPLED,
-            properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        })
-    };
-
-    if base.supports_host_image_copy(format) {
-        match create_image(vk::ImageUsageFlags::HOST_TRANSFER) {
-            Ok(image) => {
-                return Ok(PendingTexture {
-                    source: UploadSource::Host(data.pixels),
-                    image,
-                    extent,
-                    format,
-                });
-            }
-            // HOST_TRANSFER can restrict the compatible memory types. VMA destroys
-            // the image when allocation fails, so this texture can safely use staging.
-            Err(RenderError::CreateImage(error))
-                if error.result() == vk::Result::ERROR_FEATURE_NOT_PRESENT => {}
-            Err(error) => return Err(error),
+    let mip_levels =
+        Image::mip_levels(extent.width, extent.height).ok_or(RenderError::ZeroTextureExtent)?;
+    let features = base.optimal_format_features(format);
+    let upload_and_sampling = vk::FormatFeatureFlags2::TRANSFER_DST
+        | vk::FormatFeatureFlags2::SAMPLED_IMAGE
+        | vk::FormatFeatureFlags2::SAMPLED_IMAGE_FILTER_LINEAR;
+    if !features.contains(upload_and_sampling) {
+        return Err(RenderError::TextureFormatUnsupported(format));
+    }
+    if mip_levels > 1 {
+        let mipmap_generation = vk::FormatFeatureFlags2::TRANSFER_SRC
+            | vk::FormatFeatureFlags2::BLIT_SRC
+            | vk::FormatFeatureFlags2::BLIT_DST;
+        if !features.contains(mipmap_generation) {
+            return Err(RenderError::MipmapGenerationUnsupported(format));
         }
     }
 
+    let image = base.create_image(ImageDescriptor {
+        extent,
+        format,
+        tiling: vk::ImageTiling::OPTIMAL,
+        usage: texture_usage(mip_levels),
+        properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        mip_levels,
+    })?;
+    let staging_buffer = base.create_staging_buffer(&data.pixels)?;
+
     Ok(PendingTexture {
-        image: create_image(vk::ImageUsageFlags::TRANSFER_DST)?,
-        source: UploadSource::Staging(base.create_staging_buffer(&data.pixels)?),
+        staging_buffer,
+        image,
         extent,
         format,
     })
@@ -207,16 +147,11 @@ pub fn upload_textures(
         .map(|data| prepare_texture(base, data))
         .collect::<Result<Vec<_>>>()?;
 
-    upload_host_textures(base, &pending_textures)?;
     upload_staged_textures(base, command_pool, &pending_textures)?;
 
     pending_textures
         .into_iter()
         .map(|pending| {
-            let layout = match pending.source {
-                UploadSource::Host(_) => vk::ImageLayout::GENERAL,
-                UploadSource::Staging(_) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            };
             let view = ImageView::new(
                 &base.device_data.device,
                 pending.image,
@@ -224,7 +159,147 @@ pub fn upload_textures(
                 vk::ImageAspectFlags::COLOR,
             )
             .map_vk(RenderError::CreateImageView)?;
-            Ok(Texture { view, layout })
+            Ok(Texture {
+                view,
+                layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            })
         })
         .collect()
+}
+
+fn halve_dimension(dimension: i32) -> i32 {
+    (dimension / 2).max(1)
+}
+
+/// Records the blit chain for an image whose levels are all in
+/// `TRANSFER_DST_OPTIMAL`. Level zero must already contain the uploaded texels.
+fn generate_mipmaps(
+    base: &Base,
+    command_buffer: vk::CommandBuffer,
+    image: vk::Image,
+    width: u32,
+    height: u32,
+    mip_levels: u32,
+    aspect_mask: vk::ImageAspectFlags,
+) -> Result<()> {
+    if mip_levels == 0 {
+        return Ok(());
+    }
+
+    let mut src_width = i32::try_from(width)
+        .map_err(RenderError::TextureWidthConversion)?
+        .max(1);
+    let mut src_height = i32::try_from(height)
+        .map_err(RenderError::TextureHeightConversion)?
+        .max(1);
+
+    for level in 1..mip_levels {
+        base.transition_image_layout_range(
+            command_buffer,
+            image,
+            aspect_mask,
+            TransitionImageLayoutDesc::TRANSFER_DST_TO_TRANSFER_SRC,
+            level - 1,
+            1,
+        );
+
+        let dst_width = halve_dimension(src_width);
+        let dst_height = halve_dimension(src_height);
+        let blit = vk::ImageBlit::default()
+            .src_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(aspect_mask)
+                    .mip_level(level - 1)
+                    .base_array_layer(0)
+                    .layer_count(1),
+            )
+            .src_offsets([
+                vk::Offset3D { x: 0, y: 0, z: 0 },
+                vk::Offset3D {
+                    x: src_width,
+                    y: src_height,
+                    z: 1,
+                },
+            ])
+            .dst_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(aspect_mask)
+                    .mip_level(level)
+                    .base_array_layer(0)
+                    .layer_count(1),
+            )
+            .dst_offsets([
+                vk::Offset3D { x: 0, y: 0, z: 0 },
+                vk::Offset3D {
+                    x: dst_width,
+                    y: dst_height,
+                    z: 1,
+                },
+            ]);
+
+        unsafe {
+            base.device_data.device.cmd_blit_image(
+                command_buffer,
+                image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[blit],
+                vk::Filter::LINEAR,
+            );
+        }
+
+        base.transition_image_layout_range(
+            command_buffer,
+            image,
+            aspect_mask,
+            TransitionImageLayoutDesc::TRANSFER_SRC_TO_SHADER_READ,
+            level - 1,
+            1,
+        );
+        src_width = dst_width;
+        src_height = dst_height;
+    }
+
+    base.transition_image_layout_range(
+        command_buffer,
+        image,
+        aspect_mask,
+        TransitionImageLayoutDesc::TRANSFER_DST_TO_SHADER_READ,
+        mip_levels - 1,
+        1,
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ash::vk;
+
+    use super::{halve_dimension, texture_usage};
+
+    #[test]
+    fn transfer_src_is_only_used_for_mipmap_generation() {
+        let single_level = texture_usage(1);
+        assert!(
+            single_level.contains(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
+        );
+        assert!(!single_level.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+
+        let mipmapped = texture_usage(2);
+        assert!(mipmapped.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+    }
+
+    #[test]
+    fn dimension_halving_handles_rectangular_and_one_pixel_axes() {
+        let mut extent = (13, 5);
+        let mut levels = vec![extent];
+        for _ in 1..4 {
+            extent = (halve_dimension(extent.0), halve_dimension(extent.1));
+            levels.push(extent);
+        }
+
+        assert_eq!(levels, vec![(13, 5), (6, 2), (3, 1), (1, 1)]);
+        assert_eq!(halve_dimension(1), 1);
+    }
 }
