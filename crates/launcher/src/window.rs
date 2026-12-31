@@ -43,7 +43,11 @@ pub(crate) fn show(settings: Arc<Settings>) -> eframe::Result {
         Box::new(|creation| {
             let context = &creation.egui_ctx;
             context.set_theme(egui::Theme::Dark);
-            context.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+            // A viewport command would only apply after the window appears, and Windows may then
+            // keep a light title bar.
+            if let Some(window) = creation.winit_window() {
+                window.set_theme(Some(winit::window::Theme::Dark));
+            }
             let window = Window {
                 settings,
                 state: Arc::new(Mutex::new(State::Checking)),
