@@ -9,7 +9,7 @@ use crate::scene::{MaterialId, MeshId, ObjectDesc, Transform};
 
 use super::frame_data::CameraBuffers;
 use super::material::GpuMaterial;
-use super::texture::GpuTexture;
+use crate::backend::Texture as GpuTexture;
 
 pub(crate) struct GpuObject {
     mesh_id: MeshId,

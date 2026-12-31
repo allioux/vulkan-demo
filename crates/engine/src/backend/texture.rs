@@ -2,24 +2,14 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::buffer::{Buffer, MappedBuffer};
+use crate::backend::buffer::Buffer;
 use crate::backend::objects::CommandPool;
 use crate::backend::{Base, Image, ImageDescriptor, ImageView, TransitionImageLayoutDesc};
 use crate::error::{RenderError, Result, VkResultExt};
+use crate::scene::{TextureData, TextureFormat};
 
-/// Tightly packed 8-bit RGBA/BGRA texels for a two-dimensional image.
-///
-/// `format` must be R8G8B8A8 or B8G8R8A8, in UNORM or SRGB form.
-pub struct TextureData {
-    pub pixels: Vec<u8>,
-    pub extent: vk::Extent3D,
-    pub format: vk::Format,
-}
-
-// Fields drop in declaration order: the view is destroyed before the image.
 pub struct Texture {
     view: ImageView,
-    _image: Image,
     layout: vk::ImageLayout,
 }
 
@@ -43,20 +33,32 @@ struct PendingTexture {
     image: Image,
     extent: vk::Extent3D,
     format: vk::Format,
-    layout: vk::ImageLayout,
 }
 
-impl PendingTexture {
-    fn uses_host_copy(&self) -> bool {
-        matches!(&self.source, UploadSource::Host(_))
+fn vulkan_format(format: TextureFormat) -> vk::Format {
+    match format {
+        TextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+        TextureFormat::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
+        TextureFormat::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
+        TextureFormat::Bgra8Srgb => vk::Format::B8G8R8A8_SRGB,
     }
 }
 
 fn upload_host_textures(base: &Base, pending_textures: &[PendingTexture]) -> Result<()> {
-    let transitions: Vec<_> = pending_textures
+    let host_textures: Vec<_> = pending_textures
         .iter()
-        .filter(|pending| pending.uses_host_copy())
-        .map(|pending| {
+        .filter_map(|pending| match &pending.source {
+            UploadSource::Host(pixels) => Some((pending, pixels)),
+            UploadSource::Staging(_) => None,
+        })
+        .collect();
+    if host_textures.is_empty() {
+        return Ok(());
+    }
+
+    let transitions: Vec<_> = host_textures
+        .iter()
+        .map(|(pending, _)| {
             vk::HostImageLayoutTransitionInfo::default()
                 .image(pending.image.image)
                 .old_layout(vk::ImageLayout::UNDEFINED)
@@ -71,11 +73,6 @@ fn upload_host_textures(base: &Base, pending_textures: &[PendingTexture]) -> Res
                 )
         })
         .collect();
-
-    if transitions.is_empty() {
-        return Ok(());
-    }
-
     let device = &base.device_data.device;
     unsafe {
         device
@@ -83,13 +80,7 @@ fn upload_host_textures(base: &Base, pending_textures: &[PendingTexture]) -> Res
             .map_vk(RenderError::TransitionHostImageLayout)?;
     }
 
-    for pending in pending_textures
-        .iter()
-        .filter(|pending| pending.uses_host_copy())
-    {
-        let UploadSource::Host(pixels) = &pending.source else {
-            continue;
-        };
+    for (pending, pixels) in host_textures {
         let region = vk::MemoryToImageCopy::default()
             .host_pointer(pixels.as_ptr().cast())
             .memory_row_length(0)
@@ -118,265 +109,122 @@ fn upload_host_textures(base: &Base, pending_textures: &[PendingTexture]) -> Res
     Ok(())
 }
 
-fn validate_texture_data(data: &TextureData) -> Result<()> {
-    if data.extent.width == 0 || data.extent.height == 0 || data.extent.depth == 0 {
-        return Err(RenderError::ZeroTextureExtent);
-    }
-    if data.extent.depth != 1 {
-        return Err(RenderError::Non2DTexture);
-    }
-
-    let bytes_per_texel = match data.format {
-        vk::Format::R8G8B8A8_UNORM
-        | vk::Format::R8G8B8A8_SRGB
-        | vk::Format::B8G8R8A8_UNORM
-        | vk::Format::B8G8R8A8_SRGB => 4usize,
-        _ => return Err(RenderError::UnsupportedTextureFormat(data.format.as_raw())),
-    };
-    let width = usize::try_from(data.extent.width).map_err(RenderError::TextureWidthConversion)?;
-    let height =
-        usize::try_from(data.extent.height).map_err(RenderError::TextureHeightConversion)?;
-    let depth = usize::try_from(data.extent.depth).map_err(RenderError::TextureDepthConversion)?;
-    let expected_len = bytes_per_texel
-        .checked_mul(width)
-        .and_then(|size| size.checked_mul(height))
-        .and_then(|size| size.checked_mul(depth))
-        .ok_or(RenderError::TextureSizeOverflow)?;
-
-    if data.pixels.len() != expected_len {
-        return Err(RenderError::TextureDataLength {
-            actual: data.pixels.len(),
-            expected: expected_len,
-        });
+fn upload_staged_textures(
+    base: &Base,
+    command_pool: &Arc<CommandPool>,
+    pending_textures: &[PendingTexture],
+) -> Result<()> {
+    let staged_textures: Vec<_> = pending_textures
+        .iter()
+        .filter_map(|pending| match &pending.source {
+            UploadSource::Staging(buffer) => Some((pending, buffer)),
+            UploadSource::Host(_) => None,
+        })
+        .collect();
+    if staged_textures.is_empty() {
+        return Ok(());
     }
 
-    Ok(())
+    let command_buffer = base
+        .begin_single_time_commands(command_pool)
+        .map_vk(RenderError::BeginTextureUpload)?;
+    for (pending, staging_buffer) in staged_textures {
+        let image = pending.image.image;
+        base.transition_image_layout(
+            command_buffer.handle(),
+            image,
+            vk::ImageAspectFlags::COLOR,
+            TransitionImageLayoutDesc::UNDEFINED_TO_TRANSFER_DST,
+        );
+        base.record_copy_buffer_to_image(
+            command_buffer.handle(),
+            staging_buffer,
+            image,
+            pending.extent,
+        );
+        base.transition_image_layout(
+            command_buffer.handle(),
+            image,
+            vk::ImageAspectFlags::COLOR,
+            TransitionImageLayoutDesc::TRANSFER_DST_TO_SHADER_READ,
+        );
+    }
+    base.end_single_time_commands(command_buffer)
+        .map_vk(RenderError::EndTextureUpload)
 }
 
-fn create_texture_image(
-    base: &Base,
-    data: &TextureData,
-    usage: vk::ImageUsageFlags,
-) -> Result<Image> {
-    base.create_image(ImageDescriptor {
-        extent: data.extent,
-        format: data.format,
-        tiling: vk::ImageTiling::OPTIMAL,
-        usage,
-        properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+fn prepare_texture(base: &Base, data: TextureData) -> Result<PendingTexture> {
+    let extent = vk::Extent3D {
+        width: data.width,
+        height: data.height,
+        depth: 1,
+    };
+    let format = vulkan_format(data.format);
+    let create_image = |usage| {
+        base.create_image(ImageDescriptor {
+            extent,
+            format,
+            tiling: vk::ImageTiling::OPTIMAL,
+            usage: usage | vk::ImageUsageFlags::SAMPLED,
+            properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        })
+    };
+
+    if base.supports_host_image_copy(format) {
+        match create_image(vk::ImageUsageFlags::HOST_TRANSFER) {
+            Ok(image) => {
+                return Ok(PendingTexture {
+                    source: UploadSource::Host(data.pixels),
+                    image,
+                    extent,
+                    format,
+                });
+            }
+            // HOST_TRANSFER can restrict the compatible memory types. VMA destroys
+            // the image when allocation fails, so this texture can safely use staging.
+            Err(RenderError::CreateImage(error))
+                if error.result() == vk::Result::ERROR_FEATURE_NOT_PRESENT => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok(PendingTexture {
+        image: create_image(vk::ImageUsageFlags::TRANSFER_DST)?,
+        source: UploadSource::Staging(base.create_staging_buffer(&data.pixels)?),
+        extent,
+        format,
     })
 }
 
-fn create_staging_buffer(base: &Base, data: &TextureData) -> Result<Buffer> {
-    let allocator = base.device_data.allocator()?;
-    let buffer_size = vk::DeviceSize::try_from(data.pixels.len())
-        .map_err(RenderError::TextureBufferSizeConversion)?;
-    let staging_buffer = Buffer::new(
-        Arc::clone(allocator),
-        buffer_size,
-        vk::BufferUsageFlags::TRANSFER_SRC,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-    )?;
-    let mut staging_buffer = MappedBuffer::new(staging_buffer)?;
-    staging_buffer.copy_from_slice(&data.pixels)?;
-    Ok(staging_buffer.into_unmapped())
-}
-
+/// Uploads textures whose data the caller has already validated.
 pub fn upload_textures(
     base: &Base,
     command_pool: &Arc<CommandPool>,
     texture_data: Vec<TextureData>,
 ) -> Result<Vec<Texture>> {
-    if texture_data.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut pending_textures = Vec::with_capacity(texture_data.len());
-
-    for data in texture_data {
-        validate_texture_data(&data)?;
-
-        let host_image = if base.supports_host_image_copy(data.format) {
-            match create_texture_image(
-                base,
-                &data,
-                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::HOST_TRANSFER,
-            ) {
-                Ok(image) => Some(image),
-                // HOST_TRANSFER can restrict the compatible memory types. VMA destroys
-                // the image when allocation fails, so this texture can safely use staging.
-                Err(RenderError::CreateImage(error))
-                    if error.result() == vk::Result::ERROR_FEATURE_NOT_PRESENT =>
-                {
-                    None
-                }
-                Err(error) => return Err(error),
-            }
-        } else {
-            None
-        };
-
-        let use_host_copy = host_image.is_some();
-        let image = match host_image {
-            Some(image) => image,
-            None => create_texture_image(
-                base,
-                &data,
-                vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
-            )?,
-        };
-        let source = if use_host_copy {
-            UploadSource::Host(data.pixels)
-        } else {
-            UploadSource::Staging(create_staging_buffer(base, &data)?)
-        };
-
-        pending_textures.push(PendingTexture {
-            source,
-            image,
-            extent: data.extent,
-            format: data.format,
-            layout: if use_host_copy {
-                vk::ImageLayout::GENERAL
-            } else {
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-            },
-        });
-    }
+    let pending_textures = texture_data
+        .into_iter()
+        .map(|data| prepare_texture(base, data))
+        .collect::<Result<Vec<_>>>()?;
 
     upload_host_textures(base, &pending_textures)?;
-
-    if pending_textures
-        .iter()
-        .any(|pending| !pending.uses_host_copy())
-    {
-        let to_transfer = TransitionImageLayoutDesc::from_layouts(
-            vk::ImageLayout::UNDEFINED,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-        )?;
-        let to_shader_read = TransitionImageLayoutDesc::from_layouts(
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-        )?;
-
-        let command_buffer = base
-            .begin_single_time_commands(command_pool)
-            .map_vk(RenderError::BeginTextureUpload)?;
-        for pending in pending_textures
-            .iter()
-            .filter(|pending| !pending.uses_host_copy())
-        {
-            let UploadSource::Staging(staging_buffer) = &pending.source else {
-                continue;
-            };
-            base.transition_image_layout(
-                command_buffer.handle(),
-                pending.image.image,
-                vk::ImageAspectFlags::COLOR,
-                to_transfer,
-            );
-            base.record_copy_buffer_to_image(
-                command_buffer.handle(),
-                staging_buffer,
-                pending.image.image,
-                pending.extent,
-            );
-            base.transition_image_layout(
-                command_buffer.handle(),
-                pending.image.image,
-                vk::ImageAspectFlags::COLOR,
-                to_shader_read,
-            );
-        }
-        base.end_single_time_commands(command_buffer)
-            .map_vk(RenderError::EndTextureUpload)?;
-    }
+    upload_staged_textures(base, command_pool, &pending_textures)?;
 
     pending_textures
         .into_iter()
         .map(|pending| {
-            let PendingTexture {
-                source,
-                image,
-                format,
-                layout,
-                ..
-            } = pending;
-            drop(source);
-
+            let layout = match pending.source {
+                UploadSource::Host(_) => vk::ImageLayout::GENERAL,
+                UploadSource::Staging(_) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            };
             let view = ImageView::new(
                 &base.device_data.device,
-                &image,
-                format,
+                pending.image,
+                pending.format,
                 vk::ImageAspectFlags::COLOR,
             )
             .map_vk(RenderError::CreateImageView)?;
-            Ok(Texture {
-                view,
-                _image: image,
-                layout,
-            })
+            Ok(Texture { view, layout })
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn texture_data(
-        pixels: Vec<u8>,
-        width: u32,
-        height: u32,
-        depth: u32,
-        format: vk::Format,
-    ) -> TextureData {
-        TextureData {
-            pixels,
-            extent: vk::Extent3D {
-                width,
-                height,
-                depth,
-            },
-            format,
-        }
-    }
-
-    #[test]
-    fn accepts_exact_packed_rgba_data() {
-        let data = texture_data(vec![0; 16], 2, 2, 1, vk::Format::R8G8B8A8_SRGB);
-        assert!(validate_texture_data(&data).is_ok());
-    }
-
-    #[test]
-    fn rejects_an_incorrect_data_length() {
-        let data = texture_data(vec![0; 15], 2, 2, 1, vk::Format::R8G8B8A8_SRGB);
-        assert!(validate_texture_data(&data).is_err());
-    }
-
-    #[test]
-    fn rejects_non_2d_and_zero_extents() {
-        let non_2d = texture_data(vec![0; 8], 1, 1, 2, vk::Format::R8G8B8A8_UNORM);
-        let zero_extent = texture_data(Vec::new(), 0, 1, 1, vk::Format::R8G8B8A8_UNORM);
-        assert!(validate_texture_data(&non_2d).is_err());
-        assert!(validate_texture_data(&zero_extent).is_err());
-    }
-
-    #[test]
-    fn rejects_formats_without_a_validated_packed_layout() {
-        let data = texture_data(vec![0; 16], 1, 1, 1, vk::Format::R32G32B32A32_SFLOAT);
-        assert!(validate_texture_data(&data).is_err());
-    }
-
-    #[test]
-    fn rejects_data_size_overflow() {
-        let data = texture_data(
-            Vec::new(),
-            u32::MAX,
-            u32::MAX,
-            1,
-            vk::Format::R8G8B8A8_UNORM,
-        );
-        assert!(validate_texture_data(&data).is_err());
-    }
 }

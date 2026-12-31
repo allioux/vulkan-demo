@@ -33,7 +33,6 @@ pub(crate) trait SceneOps {
 /// Tracks CPU-node bindings and the submission order of all active GPU objects.
 pub(crate) struct SceneSync {
     bindings: HashMap<NodeId, SceneBinding>,
-    scene_order: Vec<NodeId>,
     object_order: Vec<ObjectId>,
 }
 
@@ -41,18 +40,13 @@ impl SceneSync {
     pub(crate) fn new() -> Self {
         Self {
             bindings: HashMap::new(),
-            scene_order: Vec::new(),
             object_order: Vec::new(),
         }
     }
 
     pub(crate) fn plan(&self, scene: &Scene) -> SceneSyncPlan {
-        let previous: HashMap<NodeId, ObjectDesc> = self
+        let mut removals: Vec<NodeId> = self
             .bindings
-            .iter()
-            .map(|(id, binding)| (*id, binding.desc))
-            .collect();
-        let mut removals: Vec<NodeId> = previous
             .keys()
             .filter(|id| scene.node(**id).is_none())
             .copied()
@@ -61,13 +55,12 @@ impl SceneSync {
 
         let upserts = scene
             .nodes()
-            .filter_map(|(id, desc)| {
-                if previous.get(&id).copied() == Some(*desc) {
-                    None
-                } else {
-                    Some((id, *desc))
-                }
+            .filter(|(id, desc)| {
+                self.bindings
+                    .get(id)
+                    .is_none_or(|binding| binding.desc != **desc)
             })
+            .map(|(id, desc)| (id, *desc))
             .collect();
 
         SceneSyncPlan { removals, upserts }
@@ -117,11 +110,9 @@ impl SceneSync {
     /// Applies the CPU scene's current order without moving directly created objects.
     /// Unbound nodes are skipped so completed changes can be ordered after a partial sync.
     pub(crate) fn finish_scene(&mut self, scene: &Scene) {
-        self.scene_order = scene.nodes().map(|(id, _)| id).collect();
-        let ordered_objects: Vec<_> = self
-            .scene_order
-            .iter()
-            .filter_map(|id| self.bindings.get(id))
+        let ordered_objects: Vec<_> = scene
+            .nodes()
+            .filter_map(|(id, _)| self.bindings.get(&id))
             .map(|binding| binding.object)
             .collect();
         let scene_objects: HashSet<ObjectId> = ordered_objects.iter().copied().collect();
@@ -178,21 +169,12 @@ fn apply_scene_sync<O: SceneOps>(
 
     for (node, desc) in plan.upserts {
         match sync.binding(node) {
-            Some(binding)
-                if binding.desc.mesh == desc.mesh && binding.desc.material == desc.material =>
-            {
-                if binding.desc.transform != desc.transform {
-                    ops.set_object_transform(binding.object, desc.transform)?;
-                }
-                sync.update_binding(node, desc);
-            }
             Some(binding) => {
-                ops.destroy_object(binding.object)?;
-                sync.untrack_object(binding.object);
-                let _ = sync.remove_binding(node);
-                let object = ops.create_object(desc)?;
-                sync.track_object(object);
-                sync.insert_binding(node, object, desc);
+                // `Scene` only exposes transform changes for an existing node.
+                debug_assert_eq!(binding.desc.mesh, desc.mesh);
+                debug_assert_eq!(binding.desc.material, desc.material);
+                ops.set_object_transform(binding.object, desc.transform)?;
+                sync.update_binding(node, desc);
             }
             None => {
                 let object = ops.create_object(desc)?;

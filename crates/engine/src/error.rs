@@ -165,8 +165,6 @@ pub enum RenderError {
     GetSurfaceCapabilities(#[source] VulkanError),
     #[error("Cannot initialize Vulkan with a zero surface extent")]
     ZeroSurfaceExtent,
-    #[error("VMA allocator is no longer available")]
-    AllocatorUnavailable,
     #[error("Failed to get Vulkan surface present modes: {0}")]
     GetSurfacePresentModes(#[source] VulkanError),
     #[error("Failed to create the Vulkan swapchain: {0}")]
@@ -208,18 +206,12 @@ pub enum RenderError {
     NoGraphicsPipeline,
     #[error("Failed to find a supported format.")]
     NoSupportedFormat,
-    #[error("Image layout transition not supported.")]
-    UnsupportedImageLayoutTransition,
     #[error("Failed to begin a Vulkan command buffer: {0}")]
     BeginCommandBuffer(#[source] VulkanError),
     #[error("Failed to end a Vulkan command buffer: {0}")]
     EndCommandBuffer(#[source] VulkanError),
     #[error("Failed to copy a Vulkan buffer: {0}")]
     CopyBuffer(#[source] VulkanError),
-    #[error("Failed to begin single-time commands: {0}")]
-    BeginSingleTimeCommands(#[source] VulkanError),
-    #[error("Failed to submit single-time commands: {0}")]
-    EndSingleTimeCommands(#[source] VulkanError),
     #[error("Failed to wait for the device during swapchain recreation: {0}")]
     RecreateDeviceWaitIdle(#[source] VulkanError),
     #[error("Failed to get surface capabilities during swapchain recreation: {0}")]
@@ -239,22 +231,14 @@ pub enum RenderError {
         height: u32,
         max_dimension: u32,
     },
-    #[error("Only two-dimensional textures are supported")]
-    Non2DTexture,
-    #[error("Texture format {0} does not have a supported packed layout")]
-    UnsupportedTextureFormat(i32),
     #[error("Texture width does not fit in memory: {0}")]
     TextureWidthConversion(#[source] TryFromIntError),
     #[error("Texture height does not fit in memory: {0}")]
     TextureHeightConversion(#[source] TryFromIntError),
-    #[error("Texture depth does not fit in memory: {0}")]
-    TextureDepthConversion(#[source] TryFromIntError),
     #[error("Texture byte size overflows addressable memory")]
     TextureSizeOverflow,
     #[error("Texture has {actual} data bytes; expected {expected}")]
     TextureDataLength { actual: usize, expected: usize },
-    #[error("Texture byte size does not fit in a Vulkan device size: {0}")]
-    TextureBufferSizeConversion(#[source] TryFromIntError),
     #[error("Failed to begin texture-upload commands: {0}")]
     BeginTextureUpload(#[source] VulkanError),
     #[error("Failed to submit texture-upload commands: {0}")]

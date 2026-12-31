@@ -4,7 +4,7 @@ use super::material::GpuMaterial;
 use super::mesh::GpuMesh;
 use super::object::GpuObject;
 use super::program::GpuProgram;
-use super::texture::GpuTexture;
+use crate::backend::Texture as GpuTexture;
 
 pub(crate) struct Retirements<
     Object = GpuObject,

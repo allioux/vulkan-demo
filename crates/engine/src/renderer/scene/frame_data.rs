@@ -40,7 +40,7 @@ pub(crate) struct CameraBuffers {
 
 impl CameraBuffers {
     pub(crate) fn new(base: &Base, in_flight_frames: u32) -> Result<Self> {
-        let allocator = Arc::clone(base.device_data.allocator()?);
+        let allocator = Arc::clone(&base.device_data.allocator);
         let mut buffers = Vec::new();
         for _ in 0..in_flight_frames {
             let buffer = Buffer::new(

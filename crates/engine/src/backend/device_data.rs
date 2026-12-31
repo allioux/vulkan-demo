@@ -14,7 +14,7 @@ use crate::error::{RenderError, Result, VkResultExt};
 const PORTABILITY_SUBSET_NAME: &CStr = c"VK_KHR_portability_subset";
 
 pub struct DeviceData {
-    pub allocator: Option<Arc<Allocator>>,
+    pub allocator: Arc<Allocator>,
     pub device: Arc<Device>,
     pub device_info: DeviceInfo,
     pub physical_device: vk::PhysicalDevice,
@@ -149,16 +149,6 @@ impl DeviceData {
                     .map_vk(RenderError::CreateDevice)?,
                 instance,
             );
-            let mut device_data = DeviceData {
-                device: Arc::clone(&device),
-                device_info: DeviceInfo::new(instance, physical_device, &enabled_extension_names),
-                physical_device,
-                allocator: None,
-                queue_family_index,
-                surface_extent: extent,
-                surface_format_khr: vk::SurfaceFormatKHR::default(),
-                host_image_copy,
-            };
 
             let mut allocator_create_info = vk_mem::AllocatorCreateInfo::new(
                 instance.as_ref(),
@@ -168,7 +158,7 @@ impl DeviceData {
             allocator_create_info.vulkan_api_version = vk::API_VERSION_1_4;
             let allocator = vk_mem::Allocator::new(allocator_create_info)
                 .map_vk(RenderError::CreateAllocator)?;
-            device_data.allocator = Some(Allocator::new(allocator, &device));
+            let allocator = Allocator::new(allocator, &device);
 
             let surface_formats = surface_data
                 .surface_extension
@@ -179,7 +169,7 @@ impl DeviceData {
                 .first()
                 .ok_or(RenderError::NoSurfaceFormats)?;
 
-            device_data.surface_format_khr = surface_formats
+            let surface_format_khr = surface_formats
                 .iter()
                 .find(|surface_format| {
                     surface_format.format == vk::Format::B8G8R8A8_SRGB
@@ -193,25 +183,19 @@ impl DeviceData {
                 .get_physical_device_surface_capabilities(physical_device, surface_data.surface)
                 .map_vk(RenderError::GetSurfaceCapabilities)?;
 
-            device_data.surface_extent =
-                capabilities::select_surface_extent(&surface_capabilities, extent)
-                    .ok_or(RenderError::ZeroSurfaceExtent)?;
+            let surface_extent = capabilities::select_surface_extent(&surface_capabilities, extent)
+                .ok_or(RenderError::ZeroSurfaceExtent)?;
 
-            Ok(device_data)
+            Ok(DeviceData {
+                allocator,
+                device,
+                device_info: DeviceInfo::new(instance, physical_device, &enabled_extension_names),
+                physical_device,
+                queue_family_index,
+                surface_extent,
+                surface_format_khr,
+                host_image_copy,
+            })
         }
-    }
-
-    pub fn allocator(&self) -> Result<&Arc<Allocator>> {
-        self.allocator
-            .as_ref()
-            .ok_or(RenderError::AllocatorUnavailable)
-    }
-}
-
-impl Drop for DeviceData {
-    fn drop(&mut self) {
-        // Release this object's allocator reference before its device reference.
-        // Other objects keep the allocator, device, and instance alive as needed.
-        drop(self.allocator.take());
     }
 }

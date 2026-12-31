@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ash::vk;
 
 use crate::backend::objects::CommandPool;
-use crate::backend::{Base, DrawCommand};
+use crate::backend::{Base, DrawCommand, Texture, upload_textures};
 use crate::error::{RenderError, Result};
 use crate::scene::store::ResourceStore;
 use crate::scene::{
@@ -19,7 +19,6 @@ mod program;
 mod retirement;
 mod shader;
 mod sync;
-mod texture;
 
 use frame_data::CameraBuffers;
 pub(crate) use frame_data::CameraUniform;
@@ -29,7 +28,6 @@ use object::GpuObject;
 use program::GpuProgram;
 use retirement::Retirements;
 use sync::{SceneOps, SceneSync, sync_scene as synchronize_scene};
-use texture::GpuTexture;
 
 struct GpuResources {
     // Fields drop in declaration order. Objects reference materials and meshes;
@@ -37,7 +35,7 @@ struct GpuResources {
     objects: ResourceStore<ObjectId, GpuObject>,
     materials: ResourceStore<MaterialId, GpuMaterial>,
     programs: ResourceStore<ShaderProgramId, GpuProgram>,
-    textures: ResourceStore<TextureId, GpuTexture>,
+    textures: ResourceStore<TextureId, Texture>,
     meshes: ResourceStore<MeshId, GpuMesh>,
 }
 
@@ -210,7 +208,7 @@ impl GpuScene {
             texture.validate_device_limits(max_dimension)?;
         }
 
-        let textures = GpuTexture::new_batch(base, command_pool, data)?;
+        let textures = upload_textures(base, command_pool, data)?;
         Ok(textures
             .into_iter()
             .map(|texture| self.resources.textures.insert(texture))
@@ -280,9 +278,6 @@ impl GpuScene {
     }
 
     pub(crate) fn destroy_material(&mut self, id: MaterialId) -> Result<()> {
-        if self.resources.materials.get(id).is_none() {
-            return Err(RenderError::InvalidMaterialId(id));
-        }
         if self.material_is_referenced(id) {
             return Err(RenderError::MaterialStillReferenced(id));
         }
@@ -290,15 +285,12 @@ impl GpuScene {
             .resources
             .materials
             .remove(id)
-            .expect("material existence checked");
+            .ok_or(RenderError::InvalidMaterialId(id))?;
         self.retirements.retire_material(material);
         Ok(())
     }
 
     pub(crate) fn destroy_shader_program(&mut self, id: ShaderProgramId) -> Result<()> {
-        if self.resources.programs.get(id).is_none() {
-            return Err(RenderError::InvalidShaderProgramId(id));
-        }
         if self.program_is_referenced(id) {
             return Err(RenderError::ShaderProgramStillReferenced(id));
         }
@@ -306,15 +298,12 @@ impl GpuScene {
             .resources
             .programs
             .remove(id)
-            .expect("program existence checked");
+            .ok_or(RenderError::InvalidShaderProgramId(id))?;
         self.retirements.retire_program(program);
         Ok(())
     }
 
     pub(crate) fn destroy_texture(&mut self, id: TextureId) -> Result<()> {
-        if self.resources.textures.get(id).is_none() {
-            return Err(RenderError::InvalidTextureId(id));
-        }
         if self.texture_is_referenced(id) {
             return Err(RenderError::TextureStillReferenced(id));
         }
@@ -322,15 +311,12 @@ impl GpuScene {
             .resources
             .textures
             .remove(id)
-            .expect("texture existence checked");
+            .ok_or(RenderError::InvalidTextureId(id))?;
         self.retirements.retire_texture(texture);
         Ok(())
     }
 
     pub(crate) fn destroy_mesh(&mut self, id: MeshId) -> Result<()> {
-        if self.resources.meshes.get(id).is_none() {
-            return Err(RenderError::InvalidMeshId(id));
-        }
         if self.mesh_is_referenced(id) {
             return Err(RenderError::MeshStillReferenced(id));
         }
@@ -338,7 +324,7 @@ impl GpuScene {
             .resources
             .meshes
             .remove(id)
-            .expect("mesh existence checked");
+            .ok_or(RenderError::InvalidMeshId(id))?;
         self.retirements.retire_mesh(mesh);
         Ok(())
     }

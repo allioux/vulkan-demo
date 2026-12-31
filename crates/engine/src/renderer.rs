@@ -83,9 +83,8 @@ impl Renderer {
         let in_flight_frames = frames_in_flight.get();
 
         let window_size = window.inner_size();
-        let mut base = Base::new(window)?;
+        let base = Base::new(window)?;
         let (command_pool, command_buffers) = create_command_resources(&base, in_flight_frames)?;
-        base.enable_depth_buffering(&command_pool)?;
 
         let scene = GpuScene::new(&base, in_flight_frames)?;
         let (image_available_semaphores, render_finished_semaphores, in_flight_fences) =
@@ -453,22 +452,12 @@ impl Renderer {
     }
 
     fn recreate_swapchain_inner(&mut self, window_size: PhysicalSize<u32>) -> Result<FrameStatus> {
-        if !self
-            .base
-            .recreate_swapchain(window_size, &self.command_pool)?
-        {
+        if !self.base.recreate_swapchain(window_size)? {
             return Ok(FrameStatus::Suspended);
         }
 
-        let device = &self.base.device_data.device;
-        unsafe {
-            device
-                .device_wait_idle()
-                .map_vk(RenderError::RecreateDeviceWaitIdle)?;
-        }
-
-        let render_finished_semaphores = create_render_finished_semaphores(&self.base)?;
-        self.render_finished_semaphores = render_finished_semaphores;
+        // Recreation waited for the device, so the old semaphores are no longer in use.
+        self.render_finished_semaphores = create_render_finished_semaphores(&self.base)?;
 
         Ok(FrameStatus::Recreated)
     }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::objects::{DescriptorSetLayout, Pipeline, PipelineLayout, ShaderModule};
+use crate::backend::objects::{DescriptorSetLayout, Pipeline, PipelineLayout};
 use crate::backend::{Base, PipelineDescriptor};
 use crate::error::{RenderError, Result, VkResultExt};
 use crate::renderer::resources::create_shader_module;
@@ -12,12 +12,9 @@ use super::shader::{ReflectionModule, ShaderLayout, validate_shader};
 
 pub(crate) struct GpuProgram {
     // The pipeline and descriptor sets retain the layouts they reference.
-    // Modules remain alive through pipeline creation and program retirement.
     pipeline: Pipeline,
     pipeline_layout: Arc<PipelineLayout>,
     descriptor_set_layout: Arc<DescriptorSetLayout>,
-    _vert_module: Arc<ShaderModule>,
-    _frag_module: Arc<ShaderModule>,
 }
 
 impl GpuProgram {
@@ -88,8 +85,6 @@ impl GpuProgram {
                 pipeline,
                 pipeline_layout,
                 descriptor_set_layout,
-                _vert_module: vert_module,
-                _frag_module: frag_module,
             })
         }
     }

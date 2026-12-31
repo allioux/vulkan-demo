@@ -549,13 +549,6 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn image_traits(&self, id: u32) -> TypeResult<ImageTraits> {
-        self.image_traits_at(id, 0)
-    }
-
-    fn image_traits_at(&self, id: u32, depth: usize) -> TypeResult<ImageTraits> {
-        if depth >= MAX_TYPE_DEPTH {
-            return Err("SPIR-V image type nesting is too deep");
-        }
         let instruction = self.instruction(id)?;
         let image_id = match instruction.class.opcode {
             spirv::Op::TypeSampledImage => id_operand(instruction, 0)?,

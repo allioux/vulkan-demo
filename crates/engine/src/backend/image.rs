@@ -14,15 +14,9 @@ pub struct ImageDescriptor {
     pub properties: vk::MemoryPropertyFlags,
 }
 
-#[derive(Clone)]
 pub struct Image {
-    _inner: Arc<ImageInner>,
-    pub(crate) image: vk::Image,
-}
-
-struct ImageInner {
     allocator: Arc<Allocator>,
-    image: vk::Image,
+    pub(crate) image: vk::Image,
     allocation: vk_mem::Allocation,
 }
 
@@ -57,17 +51,14 @@ impl Image {
             .map_vk(RenderError::CreateImage)?;
 
         Ok(Self {
-            _inner: Arc::new(ImageInner {
-                allocator,
-                image,
-                allocation,
-            }),
+            allocator,
             image,
+            allocation,
         })
     }
 }
 
-impl Drop for ImageInner {
+impl Drop for Image {
     fn drop(&mut self) {
         unsafe {
             self.allocator
@@ -76,24 +67,24 @@ impl Drop for ImageInner {
     }
 }
 
+/// Owns an image and its view. Drop destroys the view before the image field.
 pub struct ImageView {
     device: Arc<Device>,
-    // Image views can access their creation input for their entire lifetime.
-    _image: Image,
+    pub(crate) image: Image,
     pub(crate) view: vk::ImageView,
 }
 
 impl ImageView {
     pub fn new(
         device: &Arc<Device>,
-        image: &Image,
+        image: Image,
         format: vk::Format,
         aspect_flags: vk::ImageAspectFlags,
     ) -> VkResult<Self> {
         let view = create_image_view(device, image.image, format, aspect_flags)?;
         Ok(Self {
             device: Arc::clone(device),
-            _image: image.clone(),
+            image,
             view,
         })
     }

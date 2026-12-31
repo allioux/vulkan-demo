@@ -14,7 +14,7 @@ pub use image::{Image, ImageDescriptor, ImageView};
 pub use info::{DeviceInfo, InstanceInfo, VulkanVersion};
 pub use surface_data::SurfaceData;
 pub use swapchain_data::SwapchainData;
-pub use texture::{Texture, TextureData, upload_textures};
+pub use texture::{Texture, upload_textures};
 
 use self::debug_utils::DebugUtilsMessenger;
 use self::objects::{CommandPool, Instance};
@@ -65,7 +65,7 @@ pub struct PipelineDescriptor<'a> {
     pub shader_stages_info: &'a [vk::PipelineShaderStageCreateInfo<'a>],
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct TransitionImageLayoutDesc {
     pub old_layout: vk::ImageLayout,
     pub new_layout: vk::ImageLayout,
@@ -76,86 +76,54 @@ pub struct TransitionImageLayoutDesc {
 }
 
 impl TransitionImageLayoutDesc {
-    pub fn from_layouts(
-        old_layout: vk::ImageLayout,
-        new_layout: vk::ImageLayout,
-    ) -> Result<TransitionImageLayoutDesc> {
-        if old_layout == vk::ImageLayout::UNDEFINED
-            && new_layout == vk::ImageLayout::TRANSFER_DST_OPTIMAL
-        {
-            Ok(TransitionImageLayoutDesc {
-                old_layout,
-                new_layout,
-                dst_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
-                src_stage_mask: vk::PipelineStageFlags2::TOP_OF_PIPE,
-                dst_stage_mask: vk::PipelineStageFlags2::TRANSFER,
-                ..Default::default()
-            })
-        } else if old_layout == vk::ImageLayout::TRANSFER_DST_OPTIMAL
-            && new_layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-        {
-            Ok(TransitionImageLayoutDesc {
-                old_layout,
-                new_layout,
-                src_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
-                dst_access_mask: vk::AccessFlags2::SHADER_READ,
-                src_stage_mask: vk::PipelineStageFlags2::TRANSFER,
-                dst_stage_mask: vk::PipelineStageFlags2::FRAGMENT_SHADER,
-            })
-        } else if old_layout == vk::ImageLayout::UNDEFINED
-            && new_layout == vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
-        {
-            Ok(TransitionImageLayoutDesc {
-                old_layout,
-                new_layout,
-                dst_access_mask: vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                src_stage_mask: vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                dst_stage_mask: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                ..Default::default()
-            })
-        } else if old_layout == vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
-            && new_layout == vk::ImageLayout::PRESENT_SRC_KHR
-        {
-            Ok(TransitionImageLayoutDesc {
-                old_layout,
-                new_layout,
-                src_access_mask: vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-                src_stage_mask: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                dst_stage_mask: vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                ..Default::default()
-            })
-        } else if old_layout == vk::ImageLayout::UNDEFINED
-            && new_layout == vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-        {
-            Ok(TransitionImageLayoutDesc {
-                old_layout,
-                new_layout,
-                src_access_mask: vk::AccessFlags2::empty(),
-                dst_access_mask: vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
-                    | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                src_stage_mask: vk::PipelineStageFlags2::TOP_OF_PIPE,
-                dst_stage_mask: vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                    | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-            })
-        } else {
-            Err(RenderError::UnsupportedImageLayoutTransition)
+    pub const UNDEFINED_TO_TRANSFER_DST: Self = Self {
+        old_layout: vk::ImageLayout::UNDEFINED,
+        new_layout: vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        src_access_mask: vk::AccessFlags2::empty(),
+        dst_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
+        src_stage_mask: vk::PipelineStageFlags2::TOP_OF_PIPE,
+        dst_stage_mask: vk::PipelineStageFlags2::TRANSFER,
+    };
+    pub const TRANSFER_DST_TO_SHADER_READ: Self = Self {
+        old_layout: vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        new_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        src_access_mask: vk::AccessFlags2::TRANSFER_WRITE,
+        dst_access_mask: vk::AccessFlags2::SHADER_READ,
+        src_stage_mask: vk::PipelineStageFlags2::TRANSFER,
+        dst_stage_mask: vk::PipelineStageFlags2::FRAGMENT_SHADER,
+    };
+    const UNDEFINED_TO_COLOR_ATTACHMENT: Self = Self {
+        old_layout: vk::ImageLayout::UNDEFINED,
+        new_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        src_access_mask: vk::AccessFlags2::empty(),
+        dst_access_mask: vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+        src_stage_mask: vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+        dst_stage_mask: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+    };
+    const COLOR_ATTACHMENT_TO_PRESENT: Self = Self {
+        old_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        new_layout: vk::ImageLayout::PRESENT_SRC_KHR,
+        src_access_mask: vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+        dst_access_mask: vk::AccessFlags2::empty(),
+        src_stage_mask: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+        dst_stage_mask: vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+    };
+
+    /// Orders earlier uses of the shared depth image before a pass that clears it.
+    /// The old contents are never needed, so every frame can start from `UNDEFINED`.
+    fn depth_attachment() -> Self {
+        let stages = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
+        let access = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+            | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE;
+        Self {
+            old_layout: vk::ImageLayout::UNDEFINED,
+            new_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            src_access_mask: access,
+            dst_access_mask: access,
+            src_stage_mask: stages,
+            dst_stage_mask: stages,
         }
-    }
-}
-
-fn depth_attachment_barrier() -> TransitionImageLayoutDesc {
-    let stages = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-        | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
-    let access = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
-        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE;
-
-    TransitionImageLayoutDesc {
-        old_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        new_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        src_access_mask: access,
-        dst_access_mask: access,
-        src_stage_mask: stages,
-        dst_stage_mask: stages,
     }
 }
 
@@ -170,10 +138,8 @@ fn depth_aspect_mask(format: vk::Format) -> vk::ImageAspectFlags {
     }
 }
 
-// Fields drop in declaration order: the view is destroyed before the image.
 struct DepthBufferingData {
-    depth_image_view: ImageView,
-    depth_image: Image,
+    view: ImageView,
     aspect_mask: vk::ImageAspectFlags,
 }
 
@@ -306,7 +272,7 @@ impl Base {
                 &device_data.surface_format_khr,
             )?;
 
-            Ok(Base {
+            let mut base = Base {
                 instance,
                 instance_info,
                 surface_data,
@@ -315,7 +281,10 @@ impl Base {
                 swapchain_data,
                 depth_buffering_data: None,
                 _debug_utils_messenger: debug_utils_messenger,
-            })
+            };
+            base.depth_buffering_data =
+                Some(base.create_depth_image(base.device_data.surface_extent)?);
+            Ok(base)
         }
     }
 
@@ -323,19 +292,7 @@ impl Base {
         drop(self.depth_buffering_data.take());
     }
 
-    // Recreate the depth buffering data for initial creation and after swapchain resize.
-    pub fn enable_depth_buffering(&mut self, command_pool: &Arc<CommandPool>) -> Result<()> {
-        let extent = self.device_data.surface_extent;
-        let depth_buffering_data = self.create_depth_image(command_pool, extent)?;
-        self.depth_buffering_data = Some(depth_buffering_data);
-        Ok(())
-    }
-
-    pub fn recreate_swapchain(
-        &mut self,
-        window_size: PhysicalSize<u32>,
-        command_pool: &Arc<CommandPool>,
-    ) -> Result<bool> {
+    pub fn recreate_swapchain(&mut self, window_size: PhysicalSize<u32>) -> Result<bool> {
         unsafe {
             let extent = vk::Extent2D {
                 height: window_size.height,
@@ -362,7 +319,7 @@ impl Base {
                 .device_wait_idle()
                 .map_vk(RenderError::RecreateDeviceWaitIdle)?;
 
-            let new_depth_buffering_data = self.create_depth_image(command_pool, surface_extent)?;
+            let new_depth_buffering_data = self.create_depth_image(surface_extent)?;
 
             self.cleanup_swapchain();
 
@@ -413,14 +370,6 @@ impl Base {
                 .map_vk(RenderError::BeginCommandBuffer)?;
 
             let mut bound_pipeline = None;
-            if let Some(draw) = draws.first() {
-                device.cmd_bind_pipeline(
-                    command_buffer,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    draw.pipeline,
-                );
-                bound_pipeline = Some(draw.pipeline);
-            }
 
             let viewport = vk::Viewport::default()
                 .x(0.0)
@@ -444,7 +393,7 @@ impl Base {
 
             let depth_attachment = self.depth_buffering_data.as_ref().map(|data| {
                 vk::RenderingAttachmentInfo::default()
-                    .image_view(data.depth_image_view.view)
+                    .image_view(data.view.view)
                     .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
                     .load_op(vk::AttachmentLoadOp::CLEAR)
                     .store_op(vk::AttachmentStoreOp::DONT_CARE)
@@ -476,10 +425,7 @@ impl Base {
                 command_buffer,
                 image,
                 vk::ImageAspectFlags::COLOR,
-                TransitionImageLayoutDesc::from_layouts(
-                    vk::ImageLayout::UNDEFINED,
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                )?,
+                TransitionImageLayoutDesc::UNDEFINED_TO_COLOR_ATTACHMENT,
             );
 
             if let Some(data) = self.depth_buffering_data.as_ref() {
@@ -487,9 +433,9 @@ impl Base {
                 // reads, writes, and clears before this pass clears the shared image.
                 self.transition_image_layout(
                     command_buffer,
-                    data.depth_image.image,
+                    data.view.image.image,
                     data.aspect_mask,
-                    depth_attachment_barrier(),
+                    TransitionImageLayoutDesc::depth_attachment(),
                 );
             }
 
@@ -540,10 +486,7 @@ impl Base {
                 command_buffer,
                 image,
                 vk::ImageAspectFlags::COLOR,
-                TransitionImageLayoutDesc::from_layouts(
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::ImageLayout::PRESENT_SRC_KHR,
-                )?,
+                TransitionImageLayoutDesc::COLOR_ATTACHMENT_TO_PRESENT,
             );
 
             device
@@ -659,8 +602,20 @@ impl Base {
     }
 
     pub fn create_image(&self, image_descriptor: ImageDescriptor) -> Result<Image> {
-        let allocator = self.device_data.allocator()?;
-        Image::new(Arc::clone(allocator), image_descriptor)
+        Image::new(Arc::clone(&self.device_data.allocator), image_descriptor)
+    }
+
+    /// Creates an unmapped, host-visible transfer source containing `src`.
+    pub fn create_staging_buffer<T: Copy>(&self, src: &[T]) -> Result<Buffer> {
+        let staging_buffer = Buffer::new(
+            Arc::clone(&self.device_data.allocator),
+            size_of_val(src) as u64,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        )?;
+        let mut staging_buffer = MappedBuffer::new(staging_buffer)?;
+        staging_buffer.copy_from_slice(src)?;
+        Ok(staging_buffer.into_unmapped())
     }
 
     pub fn create_and_populate_buffer<T: Copy>(
@@ -669,22 +624,10 @@ impl Base {
         usage: vk::BufferUsageFlags,
         src: Vec<T>,
     ) -> Result<Buffer> {
-        let allocator = self.device_data.allocator()?;
-
-        let buffer_size = (src.len() * size_of::<T>()) as u64;
-
-        let staging_buffer = Buffer::new(
-            Arc::clone(allocator),
-            buffer_size,
-            vk::BufferUsageFlags::TRANSFER_SRC,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-        )?;
-        let mut staging_buffer = MappedBuffer::new(staging_buffer)?;
-        staging_buffer.copy_from_slice(&src)?;
-        let staging_buffer = staging_buffer.into_unmapped();
-
+        let buffer_size = size_of_val(src.as_slice()) as u64;
+        let staging_buffer = self.create_staging_buffer(&src)?;
         let buffer = Buffer::new(
-            Arc::clone(allocator),
+            Arc::clone(&self.device_data.allocator),
             buffer_size,
             vk::BufferUsageFlags::TRANSFER_DST | usage,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
@@ -754,7 +697,6 @@ impl Base {
             dst_access_mask,
             src_stage_mask,
             dst_stage_mask,
-            ..
         } = transition_image_layout_desc;
 
         let subresource_range = vk::ImageSubresourceRange::default()
@@ -877,11 +819,7 @@ impl Base {
         )
     }
 
-    fn create_depth_image(
-        &self,
-        command_pool: &Arc<CommandPool>,
-        extent: vk::Extent2D,
-    ) -> Result<DepthBufferingData> {
+    fn create_depth_image(&self, extent: vk::Extent2D) -> Result<DepthBufferingData> {
         let depth_format = self.find_depth_format()?;
         let depth_image = self.create_image(ImageDescriptor {
             extent: extent.into(),
@@ -890,37 +828,16 @@ impl Base {
             properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
             usage: vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
         })?;
-
         let aspect_mask = depth_aspect_mask(depth_format);
-        let transition = TransitionImageLayoutDesc::from_layouts(
-            vk::ImageLayout::UNDEFINED,
-            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        )?;
-        let command_buffer = self
-            .begin_single_time_commands(command_pool)
-            .map_vk(RenderError::BeginSingleTimeCommands)?;
-        self.transition_image_layout(
-            command_buffer.handle(),
-            depth_image.image,
-            aspect_mask,
-            transition,
-        );
-        self.end_single_time_commands(command_buffer)
-            .map_vk(RenderError::EndSingleTimeCommands)?;
-
-        let depth_image_view = ImageView::new(
+        let view = ImageView::new(
             &self.device_data.device,
-            &depth_image,
+            depth_image,
             depth_format,
             aspect_mask,
         )
         .map_vk(RenderError::CreateImageView)?;
 
-        Ok(DepthBufferingData {
-            depth_image_view,
-            depth_image,
-            aspect_mask,
-        })
+        Ok(DepthBufferingData { view, aspect_mask })
     }
 }
 
@@ -944,8 +861,7 @@ mod tests {
     use nalgebra_glm::Mat4;
 
     use super::{
-        TransitionImageLayoutDesc, depth_aspect_mask, depth_attachment_barrier, f32_bytes,
-        invalidate_with_wait, mat4_bytes,
+        TransitionImageLayoutDesc, depth_aspect_mask, f32_bytes, invalidate_with_wait, mat4_bytes,
     };
 
     #[test]
@@ -976,51 +892,21 @@ mod tests {
 
     #[test]
     fn depth_barrier_covers_prior_and_current_attachment_access() {
-        let barrier = depth_attachment_barrier();
+        let barrier = TransitionImageLayoutDesc::depth_attachment();
         let stages = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
             | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
         let access = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
             | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE;
 
+        assert_eq!(barrier.old_layout, vk::ImageLayout::UNDEFINED);
         assert_eq!(
-            barrier.old_layout,
+            barrier.new_layout,
             vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
         );
-        assert_eq!(barrier.new_layout, barrier.old_layout);
         assert_eq!(barrier.src_stage_mask, stages);
         assert_eq!(barrier.dst_stage_mask, stages);
         assert_eq!(barrier.src_access_mask, access);
         assert_eq!(barrier.dst_access_mask, access);
-    }
-
-    #[test]
-    fn initial_depth_transition_remains_undefined_to_attachment_optimal() {
-        let transition = TransitionImageLayoutDesc::from_layouts(
-            vk::ImageLayout::UNDEFINED,
-            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        )
-        .expect("the initial depth transition is supported");
-
-        assert_eq!(transition.old_layout, vk::ImageLayout::UNDEFINED);
-        assert_eq!(
-            transition.new_layout,
-            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-        );
-        assert_eq!(
-            transition.src_stage_mask,
-            vk::PipelineStageFlags2::TOP_OF_PIPE
-        );
-        assert!(transition.src_access_mask.is_empty());
-        assert_eq!(
-            transition.dst_stage_mask,
-            vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS
-        );
-        assert_eq!(
-            transition.dst_access_mask,
-            vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
-                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
-        );
     }
 
     #[test]
