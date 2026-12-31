@@ -1,0 +1,22 @@
+[package]
+name = "engine-test"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "engine-test"
+path = "src/main.rs"
+
+[dependencies]
+eyre.workspace = true
+image.workspace = true
+nalgebra-glm.workspace = true
+thiserror.workspace = true
+tobj.workspace = true
+engine.workspace = true
+winit.workspace = true
+
+[build-dependencies]
+shaderc.workspace = true
+thiserror.workspace = true

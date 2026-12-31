@@ -14,16 +14,16 @@ You fly freely and can go through walls.
 STARTING THE GAME
 
 Windows (64-bit)
-  Extract the whole ZIP first, then open viewer.exe. If Windows shows
+  Extract the whole ZIP first, then open demo.exe. If Windows shows
   "Windows protected your PC", choose More info, then Run anyway.
 
 macOS 12 or later (Apple silicon and Intel)
-  Open viewer.app. macOS blocks it the first time, because it is not signed by
+  Open demo.app. macOS blocks it the first time, because it is not signed by
   a registered developer. Open System Settings > Privacy & Security, scroll
   down, and choose Open Anyway.
 
 Linux (64-bit)
-  Extract the archive and run ./viewer.
+  Extract the archive and run ./demo.
 
 
 IF IT DOES NOT START

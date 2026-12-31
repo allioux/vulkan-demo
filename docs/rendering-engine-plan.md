@@ -2,8 +2,8 @@
 
 ## Objective
 
-Turn this project into a reusable rendering engine library, with `demo` as a
-small Viking-room smoke test and `viewer` as a free-camera glTF map viewer.
+Turn this project into a reusable rendering engine library, with `engine-test` as a
+small Viking-room smoke test and `demo` as a free-camera glTF map demo.
 
 The refactor should preserve the working Vulkan 1.4 renderer, including Linux
 and macOS support, batched texture uploads, host-image-copy support with staging
@@ -12,18 +12,18 @@ fallback, resize handling, and validation-clean shutdown.
 ## Current state
 
 - The root manifest is a virtual Cargo workspace with three packages:
-  `crates/engine` for the reusable library, `crates/demo` for a static-camera
-  smoke test, and `crates/viewer` for the interactive map viewer. Both
+  `crates/engine` for the reusable library, `crates/engine-test` for a static-camera
+  smoke test, and `crates/demo` for the interactive map demo. Both
   executables depend on the library by path, and each package declares only
   its own direct dependencies.
-- `crates/demo/src/main.rs` owns the static-camera event loop and lifecycle.
-  `crates/demo/src/demo.rs` owns Viking-room assets, shader selection, camera
+- `crates/engine-test/src/main.rs` owns the static-camera event loop and lifecycle.
+  `crates/engine-test/src/demo.rs` owns Viking-room assets, shader selection, camera
   setup, two-object composition, and the destruction self-test. Both objects
   share one mesh but have independent materials, textures, and transforms.
-- `crates/viewer/src/main.rs` owns the interactive event loop, input, and
+- `crates/demo/src/main.rs` owns the interactive event loop, input, and
   retry policy. `camera_controller.rs` owns the free camera, `gltf.rs` owns
   the restricted importer, and `viewer.rs` uploads the flattened map scene.
-  The viewer also owns its shaders and original asymmetric test asset.
+  The demo also owns its shaders and original asymmetric test asset.
 - `crates/engine/src/renderer.rs` owns the public `Renderer`/`RendererConfig`
   API, common initialization, resource creation/destruction, frame
   submission/presentation, recreation, deferred reclamation, and shutdown.
@@ -47,7 +47,7 @@ fallback, resize handling, and validation-clean shutdown.
 - `crates/engine/src/lib.rs` re-exports the renderer, resource and object IDs,
   engine-owned input types, frame statuses, and typed errors.
   `crates/engine/src/backend/` contains the Vulkan implementation and RAII
-  object wrappers as a private library module. The viewer handles retryable
+  object wrappers as a private library module. The demo handles retryable
   recreation by matching `RenderError` directly.
 - Each executable's GLSL shaders compile into `OUT_DIR` and are embedded with
   `include_bytes!`; generated `.spv` files are absent from the source tree.
@@ -64,10 +64,10 @@ fallback, resize handling, and validation-clean shutdown.
 ## Architectural decisions
 
 1. **Use a three-package Cargo workspace.** `crates/engine` is the library;
-   `crates/demo` and `crates/viewer` are independent executables connected by
+   `crates/engine-test` and `crates/demo` are independent executables connected by
    path dependencies. Shared versions live in `[workspace.dependencies]`, but
    each package declares only the dependencies it uses. Parser dependencies
-   belong only to the viewer.
+   belong only to the demo.
 2. **Keep the Vulkan backend private.** Do not expose `ash`, `vk-mem`, raw
    Vulkan handles, `Base`, or `DeviceData` through the public API, and do not
    declare backend dependencies in the executable package.
@@ -118,7 +118,7 @@ crates/
 │       │   └── texture.rs
 │       ├── backend.rs # Private Vulkan implementation
 │       └── backend/  # Vulkan submodules and RAII object wrappers
-├── demo/                   # Static-camera smoke-test package
+├── engine-test/                   # Static-camera smoke-test package
     ├── Cargo.toml
     ├── build.rs            # Demo shader compilation
     ├── src/
@@ -127,7 +127,7 @@ crates/
     ├── models/
     ├── shaders/
     └── textures/
-└── viewer/                 # Interactive map-viewer package
+└── demo/                 # Interactive map-demo package
     ├── Cargo.toml
     ├── build.rs            # Viewer shader compilation
     ├── src/
@@ -141,19 +141,19 @@ crates/
     └── assets/             # Original test map and provenance
 ```
 
-Run the viewer and demonstration with:
+Run the demo and demonstration with:
 
 ```bash
-cargo run -p viewer
-cargo run -p viewer -- /path/to/map.gltf
 cargo run -p demo
+cargo run -p demo -- /path/to/map.gltf
+cargo run -p engine-test
 ```
 
 Normal launches skip the temporary destruction cycle. Run it explicitly during
 startup with:
 
 ```bash
-cargo run -p demo -- --self-test
+cargo run -p engine-test -- --self-test
 ```
 
 ## Ownership boundaries
@@ -168,13 +168,13 @@ cargo run -p demo -- --self-test
 - Resource destruction and deferred cleanup.
 - Typed errors, resource identifiers, and frame statuses.
 
-### `demo` binary
+### `engine-test` binary
 
 - `EventLoop`, `Window`, and `ApplicationHandler`.
 - Demo assets, shader selection, and static-camera scene composition.
-- Resource-destruction self-test and demo-specific error presentation.
+- Resource-destruction self-test and engine-test-specific error presentation.
 
-### `viewer` binary
+### `demo` binary
 
 - Interactive event loop, free-camera input, and bounded recreation retry.
 - Restricted static glTF import and original test-asset provenance.
@@ -303,14 +303,14 @@ Exit criteria:
 - Vulkan implementation modules are private or `pub(crate)`.
 - Formatting, checks, tests, and runtime validation still pass.
 
-### Phase 2 — Separate demo content from the engine
+### Phase 2 — Separate engine-test content from the engine
 
 Tasks and status:
 
-- [x] Move the Viking room, demo textures, shader selection, camera setup, and
+- [x] Move the Viking room, engine-test textures, shader selection, camera setup, and
       rotation policy into the binary.
 - [x] Split the library and executable into separate workspace packages so
-      demo-only and backend dependencies are declared independently.
+      engine-test-only and backend dependencies are declared independently.
 - [x] Provide engine-owned mesh, texture, material, shader, camera, transform,
       and scene inputs; upload them through the private `GpuScene` without
       exposing backend handles.
@@ -556,7 +556,7 @@ Phase 3 exit criteria:
 - [x] The example demonstrates the library rather than accessing backend
       internals.
 
-The batch criterion is covered by the persistent demo's two-item public batch
+The batch criterion is covered by the persistent engine-test's two-item public batch
 and the explicit host-copy and forced-staging runtime runs documented below.
 
 #### Batch-upload follow-up
@@ -570,7 +570,7 @@ Tasks and status:
       complete batch succeeds.
 - [x] Use one backend `upload_textures` call per public batch, with one
       reclamation pass per public call.
-- [x] Upload the demo's two persistent textures in one batch while retaining
+- [x] Upload the engine-test's two persistent textures in one batch while retaining
       single-texture and empty-batch coverage in the self-test.
 - [x] Complete independent review and host-copy/staging runtime validation.
 
@@ -585,7 +585,7 @@ Design decisions:
   submits them together; host-image-layout transitions are also collected into
   one call. Host copies remain one call per destination image because
   `VkCopyMemoryToImageInfo` addresses a single image.
-- The persistent demo uses a two-item batch. The destruction self-test continues
+- The persistent engine-test uses a two-item batch. The destruction self-test continues
   to exercise `create_texture` and also checks empty-batch behavior.
 
 Batch-upload validation is complete: 74 tests, formatting, locked all-target
@@ -754,7 +754,7 @@ Tasks and status:
       program's pipeline while preserving object order.
 - [x] Add program destruction with active-material checks and dependent-first
       deferred retirement.
-- [x] Migrate the demo and self-test, covering a shared program and two programs
+- [x] Migrate the engine-test and self-test, covering a shared program and two programs
       in one frame.
 - [x] Complete independent review and Linux runtime validation.
 
@@ -827,7 +827,7 @@ Exit criteria:
   binary.
 
 **Status: complete against the stated exit criteria.** Scene updates use
-CPU-only types, frame and resize outcomes are explicit and typed, and the demo
+CPU-only types, frame and resize outcomes are explicit and typed, and the engine-test
 contains no Vulkan backend logic. The camera remains external to `Scene`; the
 renderer retains ownership of GPU meshes, materials, and their lifetimes; and
 node mesh/material assignments remain fixed, with remove and re-add as the
@@ -889,10 +889,10 @@ blockers for its completion:
 - Revisit scene-owned cameras or CPU mesh/material ownership only if a concrete
   requirement emerges; the current external-camera and renderer-owned-resource
   model is accepted.
-- Propagate device loss during the final `Renderer::drop` wait to the demo's
+- Propagate device loss during the final `Renderer::drop` wait to the engine-test's
   exit status if required; it is currently cleanup-safe but not propagated.
 
-Normal-demo redraw, resize, minimization/restoration, and manual close
+Normal-engine-test redraw, resize, minimization/restoration, and manual close
 validation is reported complete. Broader automated and cross-platform coverage
 remains later work.
 
@@ -902,10 +902,10 @@ The initial engine roadmap is closed. Optional Phase 5 ideas were not
 implemented and are superseded by the
 [rendering-engine-first roadmap](rendering-engine-roadmap.md). New engine work
 is pulled by
-viewer milestones and reviewed as independent patches. The completed
+demo milestones and reviewed as independent patches. The completed
 Phase 4 vertical slice adds a flat CPU `Scene`/`NodeId`, ordered scene-to-GPU
 synchronization, explicit private frame phases, and a named forward pass. The
-demo updates CPU scene nodes, while the self-test covers direct-object and
+engine-test updates CPU scene nodes, while the self-test covers direct-object and
 CPU-node removal, real stale-ID error/retry paths, immediate resource recreation
 with distinct IDs, and bounded normal scene updates. Focused fake-backend tests
 cover synchronization failure/retry, scene switching, empty scenes, invalid

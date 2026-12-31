@@ -15,7 +15,7 @@ from cells import CELLS
 from kit import Kit
 
 L0, L1, L2 = -4.4, 0.6, 5.6
-SPAWN = (0.0, -5.5, 2.4)  # Fixed by the viewer; looks towards +Y.
+SPAWN = (0.0, -5.5, 2.4)  # Fixed by the demo; looks towards +Y.
 
 WHITE = (0.80, 0.90, 1.0)
 CYAN = (0.10, 0.75, 1.0)

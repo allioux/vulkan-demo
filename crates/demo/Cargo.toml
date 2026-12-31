@@ -9,13 +9,23 @@ name = "demo"
 path = "src/main.rs"
 
 [dependencies]
+egui.workspace = true
+egui-winit.workspace = true
 eyre.workspace = true
 image.workspace = true
+kira.workspace = true
+mint.workspace = true
 nalgebra-glm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
-tobj.workspace = true
 engine.workspace = true
+gltf.workspace = true
 winit.workspace = true
+
+# Linux players see errors in the terminal, so it does not need message windows.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd.workspace = true
 
 [build-dependencies]
 shaderc.workspace = true

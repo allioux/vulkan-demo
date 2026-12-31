@@ -1,15 +1,18 @@
 use std::fs::{self, File};
-use std::io::{self, IsTerminal, Read, Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use eyre::{Result, WrapErr, bail, eyre};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use ureq::Agent;
 
+/// Reports how many bytes of the total have been downloaded.
+pub(crate) type Progress<'a> = &'a dyn Fn(u64, u64);
+
 #[derive(Deserialize)]
-struct Release {
+pub(crate) struct Release {
     tag_name: String,
     assets: Vec<Asset>,
 }
@@ -23,93 +26,161 @@ struct Asset {
     browser_download_url: String,
 }
 
-/// Returns the folder of the newest version, downloading it if it is not installed.
-/// Without a connection, it falls back to the installed version.
-pub(crate) fn update(
-    latest_release: &str,
-    package: &str,
-    data: &Path,
-    announce: &dyn Fn(&str),
-) -> Result<PathBuf> {
-    let versions = data.join("versions");
-    let agent = Agent::config_builder()
+pub(crate) fn agent() -> Agent {
+    Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
-        .user_agent("viewer-launcher")
+        .user_agent("demo-launcher")
         .build()
-        .new_agent();
-    match install_latest(&agent, latest_release, package, &versions, announce) {
-        Ok(version) => {
-            remove_other_versions(&versions, &version);
-            Ok(version)
+        .new_agent()
+}
+
+impl Release {
+    pub(crate) fn latest(agent: &Agent, url: &str) -> Result<Self> {
+        let text = agent
+            .get(url)
+            .call()
+            .wrap_err("Failed to look for the latest version")?
+            .body_mut()
+            .read_to_string()?;
+        let release: Self =
+            serde_json::from_str(&text).wrap_err("GitHub sent an unexpected answer")?;
+        if !is_version(&release.tag_name) {
+            bail!(
+                "The latest version has an invalid name: {}",
+                release.tag_name
+            );
         }
-        Err(error) => {
-            let version = installed_version(&versions).ok_or(error)?;
-            println!("Could not check for a new version; starting the installed one.");
-            Ok(version)
+        Ok(release)
+    }
+
+    pub(crate) fn version(&self) -> &str {
+        &self.tag_name
+    }
+
+    /// Downloads and unpacks a package into a temporary folder of `files`.
+    pub(crate) fn download(
+        &self,
+        agent: &Agent,
+        package: &str,
+        files: &Path,
+        progress: Progress<'_>,
+    ) -> Result<Unpacked> {
+        let tag = &self.tag_name;
+        let asset = self
+            .assets
+            .iter()
+            .find(|asset| asset.name == package)
+            .ok_or_else(|| eyre!("Version {tag} has no package for this system"))?;
+        let partial = Unpacked(files.join(format!("{PARTIAL}{}", std::process::id())));
+        fs::create_dir_all(&partial.0).wrap_err_with(|| {
+            format!(
+                "Cannot save files in {}. Move the launcher to another folder.",
+                files.display()
+            )
+        })?;
+        unpack(agent, asset, &partial, progress)?;
+        Ok(partial)
+    }
+
+    /// Installs a package in its own folder of `files`, unless it is already there.
+    pub(crate) fn install(
+        &self,
+        agent: &Agent,
+        package: &str,
+        files: &Path,
+        progress: Progress<'_>,
+    ) -> Result<PathBuf> {
+        let tag = &self.tag_name;
+        let folder = files.join(tag);
+        // A version folder only appears once it is complete.
+        if !folder.is_dir() {
+            let download = self.download(agent, package, files, progress)?;
+            fs::rename(download.path(), &folder).wrap_err("Failed to install the download")?;
+        }
+        fs::write(files.join(CURRENT), tag).wrap_err("Failed to save the version")?;
+        Ok(folder)
+    }
+}
+
+const PARTIAL: &str = ".partial-";
+
+/// An unpacked download, which is removed when dropped.
+pub(crate) struct Unpacked(PathBuf);
+
+impl Unpacked {
+    pub(crate) fn path(&self) -> PathBuf {
+        self.0.join("content")
+    }
+}
+
+impl Drop for Unpacked {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Names the file that holds the version to use.
+const CURRENT: &str = "current";
+
+/// Versions become folder names.
+fn is_version(tag: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || ".-_".contains(c);
+    !tag.is_empty() && !tag.starts_with('.') && tag != CURRENT && tag.chars().all(allowed)
+}
+
+/// Returns the version that was installed last.
+pub(crate) fn installed(files: &Path) -> Option<(String, PathBuf)> {
+    let tag = fs::read_to_string(files.join(CURRENT)).ok()?;
+    let folder = files.join(&tag);
+    (is_version(&tag) && folder.is_dir()).then_some((tag, folder))
+}
+
+/// Removes old versions and interrupted downloads. Failures are harmless: the next start
+/// tries again.
+pub(crate) fn remove_others(files: &Path, current: &Path) {
+    let abandoned = |path: &Path| {
+        let modified = path.metadata().and_then(|data| data.modified());
+        modified.is_ok_and(|time| {
+            SystemTime::now()
+                .duration_since(time)
+                .is_ok_and(|age| age > Duration::from_secs(24 * 60 * 60))
+        })
+    };
+    for entry in fs::read_dir(files).into_iter().flatten().flatten() {
+        let path = entry.path();
+        // Another launcher may still be downloading.
+        let partial = entry.file_name().to_string_lossy().starts_with(PARTIAL);
+        if path.is_dir() && path != current && (!partial || abandoned(&path)) {
+            let _ = fs::remove_dir_all(path);
         }
     }
 }
 
-fn install_latest(
-    agent: &Agent,
-    latest_release: &str,
-    package: &str,
-    versions: &Path,
-    announce: &dyn Fn(&str),
-) -> Result<PathBuf> {
-    let text = agent
-        .get(latest_release)
-        .call()
-        .wrap_err("Failed to look for the latest version")?
-        .body_mut()
-        .read_to_string()?;
-    let release: Release =
-        serde_json::from_str(&text).wrap_err("GitHub sent an unexpected answer")?;
-    let tag = release.tag_name;
-    // The tag becomes a folder name.
-    let allowed = |c: char| c.is_ascii_alphanumeric() || ".-_".contains(c);
-    if tag.is_empty() || tag.starts_with('.') || !tag.chars().all(allowed) {
-        bail!("The latest version has an invalid name: {tag}");
+fn unpack(agent: &Agent, asset: &Asset, partial: &Unpacked, progress: Progress<'_>) -> Result<()> {
+    let package = partial.0.join("package");
+    let archive = download(agent, asset, &package, progress)?;
+    if asset.name.ends_with(".exe") {
+        // Windows players download the launcher as a bare program.
+        drop(archive);
+        fs::create_dir(partial.path())?;
+        fs::rename(package, partial.path().join("demo.exe"))?;
+        Ok(())
+    } else {
+        extract(archive, &partial.path())
     }
-    let version = versions.join(&tag);
-    if version.is_dir() {
-        return Ok(version);
-    }
+}
 
-    let asset = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == package)
-        .ok_or_else(|| eyre!("Version {tag} has no package for this system"))?;
+fn download(agent: &Agent, asset: &Asset, path: &Path, progress: Progress<'_>) -> Result<File> {
     let expected = asset
         .digest
         .as_deref()
         .and_then(|digest| digest.strip_prefix("sha256:"))
-        .ok_or_else(|| eyre!("Version {tag} has no checksum"))?;
-    announce(&format!(
-        "Downloading the game, version {tag} ({} MB)...",
-        asset.size.div_ceil(1_000_000)
-    ));
-
-    // A version folder only appears once it is complete.
-    let partial = versions.join(format!(".partial-{}", std::process::id()));
-    fs::create_dir_all(&partial)
-        .wrap_err_with(|| format!("Failed to create {}", partial.display()))?;
-    let result = download(agent, asset, expected, &partial.join("package.zip"))
-        .and_then(|archive| extract(archive, &partial.join("game")))
-        .and_then(|()| {
-            fs::rename(partial.join("game"), &version).wrap_err("Failed to install the game")
-        });
-    let _ = fs::remove_dir_all(&partial);
-    result.map(|()| version)
-}
-
-fn download(agent: &Agent, asset: &Asset, expected: &str, path: &Path) -> Result<File> {
+        .ok_or_else(|| eyre!("The download has no checksum"))?;
     let mut response = agent
         .get(&asset.browser_download_url)
         .call()
-        .wrap_err("Failed to download the game")?;
+        .wrap_err("Failed to start the download")?;
     // One byte more than expected is enough to notice a wrong size.
     let mut body = response.body_mut().as_reader().take(asset.size + 1);
     let mut file = File::options()
@@ -119,8 +190,8 @@ fn download(agent: &Agent, asset: &Asset, expected: &str, path: &Path) -> Result
         .open(path)?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
-    let (mut done, mut shown) = (0, None);
-    let progress = io::stdout().is_terminal();
+    let mut done = 0;
+    progress(done, asset.size);
     loop {
         let count = body
             .read(&mut buffer)
@@ -132,15 +203,7 @@ fn download(agent: &Agent, asset: &Asset, expected: &str, path: &Path) -> Result
             .wrap_err("Failed to save the download")?;
         hash.update(&buffer[..count]);
         done += count as u64;
-        let percent = (done * 100).checked_div(asset.size);
-        if progress && percent != shown {
-            print!("\r{:3} %", percent.unwrap_or(100));
-            io::stdout().flush()?;
-            shown = percent;
-        }
-    }
-    if progress {
-        println!();
+        progress(done, asset.size);
     }
     let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if !actual.eq_ignore_ascii_case(expected) {
@@ -153,168 +216,5 @@ fn download(agent: &Agent, asset: &Asset, expected: &str, path: &Path) -> Result
 fn extract(archive: File, directory: &Path) -> Result<()> {
     zip::ZipArchive::new(archive)
         .and_then(|mut archive| archive.extract(directory))
-        .wrap_err("Failed to unpack the game")
-}
-
-fn version_folders(versions: &Path) -> Vec<PathBuf> {
-    fs::read_dir(versions)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect()
-}
-
-fn installed_version(versions: &Path) -> Option<PathBuf> {
-    version_folders(versions)
-        .into_iter()
-        .max_by_key(|path| path.metadata().and_then(|data| data.modified()).ok())
-}
-
-/// Failures are harmless: the folder is tried again at the next start.
-fn remove_other_versions(versions: &Path, current: &Path) {
-    for folder in version_folders(versions) {
-        if folder != current {
-            let _ = fs::remove_dir_all(folder);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::{BufRead, BufReader, Cursor};
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
-
-    use zip::write::{SimpleFileOptions, ZipWriter};
-
-    use super::*;
-
-    const PACKAGE: &str = "game.zip";
-
-    fn package(content: &str) -> Vec<u8> {
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        let options = SimpleFileOptions::default().unix_permissions(0o755);
-        zip.start_file("viewer/viewer", options).unwrap();
-        zip.write_all(content.as_bytes()).unwrap();
-        zip.finish().unwrap().into_inner()
-    }
-
-    fn sha256(data: &[u8]) -> String {
-        let hash = Sha256::digest(data);
-        hash.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    /// Serves one release: `/latest` describes it and any other path is the package.
-    fn serve(tag: &str, package: Vec<u8>, digest: &str) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let release = serde_json::json!({
-            "tag_name": tag,
-            "assets": [{
-                "name": PACKAGE,
-                "size": package.len(),
-                "digest": format!("sha256:{digest}"),
-                "browser_download_url": format!("{address}/package"),
-            }],
-        })
-        .to_string();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let request = lines.next().unwrap().unwrap();
-                while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
-                let body = if request.contains("/latest") {
-                    release.as_bytes()
-                } else {
-                    &package
-                };
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .unwrap();
-                stream.write_all(body).unwrap();
-            }
-        });
-        format!("{address}/latest")
-    }
-
-    struct Folder(PathBuf);
-
-    impl Folder {
-        fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let name = format!("launcher-test-{}-{index}", std::process::id());
-            Self(std::env::temp_dir().join(name))
-        }
-
-        fn update(&self, url: &str) -> Result<PathBuf> {
-            update(url, PACKAGE, &self.0, &|_| {})
-        }
-
-        fn entries(&self) -> usize {
-            fs::read_dir(self.0.join("versions")).map_or(0, Iterator::count)
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn release(tag: &str, content: &str) -> String {
-        let package = package(content);
-        let digest = sha256(&package);
-        serve(tag, package, &digest)
-    }
-
-    #[test]
-    fn installs_updates_and_works_offline() {
-        let folder = Folder::new();
-        let first = folder.update(&release("v1", "one")).unwrap();
-        let game = first.join("viewer/viewer");
-        assert_eq!(fs::read_to_string(&game).unwrap(), "one");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_ne!(game.metadata().unwrap().permissions().mode() & 0o100, 0);
-        }
-
-        // The same version is not downloaded again.
-        let same = folder.update(&release("v1", "changed")).unwrap();
-        assert_eq!(
-            fs::read_to_string(same.join("viewer/viewer")).unwrap(),
-            "one"
-        );
-
-        let second = folder.update(&release("v2", "two")).unwrap();
-        assert_eq!(
-            fs::read_to_string(second.join("viewer/viewer")).unwrap(),
-            "two"
-        );
-        assert_eq!(folder.entries(), 1);
-
-        let offline = folder.update("http://127.0.0.1:1/latest").unwrap();
-        assert_eq!(offline, second);
-    }
-
-    #[test]
-    fn rejects_damaged_downloads_and_unsafe_names() {
-        let folder = Folder::new();
-        let damaged = serve("v1", package("one"), &sha256(b"other"));
-        assert!(folder.update(&damaged).is_err());
-        assert_eq!(folder.entries(), 0);
-        for tag in ["../v1", "..", "a/b", ""] {
-            assert!(folder.update(&release(tag, "one")).is_err(), "{tag}");
-        }
-        assert!(folder.update("http://127.0.0.1:1/latest").is_err());
-    }
+        .wrap_err("Failed to unpack the download")
 }

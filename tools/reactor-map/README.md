@@ -37,7 +37,7 @@ The map without lighting needs no baking and takes seconds:
 ```sh
 blender -b --python tools/reactor-map/build.py -- --style painted \
   --textures target/reactor-map/textures --work target/reactor-map/painted-work \
-  --tiled crates/viewer/assets/reactor_painted.glb
+  --tiled crates/demo/assets/reactor_painted.glb
 ```
 
 The map with baked lighting takes about half an hour:
@@ -46,7 +46,7 @@ The map with baked lighting takes about half an hour:
 blender -b --python tools/reactor-map/build.py -- --style painted \
   --textures target/reactor-map/textures --work target/reactor-map/painted-work \
   --samples 128 --exposure 1.7 \
-  --output crates/viewer/assets/reactor_painted_lit.glb
+  --output crates/demo/assets/reactor_painted_lit.glb
 ```
 
 Rebuild both together, because a test compares their geometry.
@@ -55,7 +55,7 @@ To change only the sounds, edit `emitters.py`. This needs neither Blender nor a
 new bake:
 
 ```sh
-python3 tools/reactor-map/emitters.py crates/viewer/assets/reactor_*.glb
+python3 tools/reactor-map/emitters.py crates/demo/assets/reactor_*.glb
 ```
 
 `--style photo` still builds the earlier photographic look. No bundled map uses

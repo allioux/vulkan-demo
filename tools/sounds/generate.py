@@ -1,8 +1,8 @@
-"""Generates the viewer's looping ambient sounds as FLAC files.
+"""Generates the demo's looping ambient sounds as FLAC files.
 
 Lossy formats change the ends of a file, which would click at every loop.
 
-Usage: python3 tools/sounds/generate.py crates/viewer/assets/sounds
+Usage: python3 tools/sounds/generate.py crates/demo/assets/sounds
 Needs NumPy and ffmpeg.
 """
 import subprocess

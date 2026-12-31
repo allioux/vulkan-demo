@@ -2,8 +2,8 @@
 
 **Status: R0, R1, and R2 complete; R3 is next**
 
-Build a static map importer and a noclip free-camera viewer before adding game
-logic or collisions. The viewer should become explorable quickly and drive
+Build a static map importer and a noclip free-camera demo before adding game
+logic or collisions. The demo should become explorable quickly and drive
 rendering-engine development through concrete asset and rendering needs.
 
 This direction supersedes the older game-logic draft. The initial engine
@@ -12,7 +12,7 @@ refactor and its validation history remain in the
 
 ## 1. Target and non-goals
 
-### Initial viewer
+### Initial demo
 
 - Load a small static map and explore it with a free camera.
 - Render textured geometry with basic flat or directional lighting.
@@ -33,14 +33,14 @@ refactor and its validation history remain in the
 ### Camera before importer
 
 Add the free camera to the existing Viking-room scene first. This provides an
-explorable viewer immediately and a tool for debugging imported assets. Extract
-the final map viewer into `crates/viewer` when import work starts; preserve
-`demo` as the small engine smoke test.
+explorable demo immediately and a tool for debugging imported assets. Extract
+the final map demo into `crates/demo` when import work starts; preserve
+`engine-test` as the small engine smoke test.
 
 ### World convention
 
 Use a right-handed, Z-up world measured in metres. This matches the current
-demo and reduces friction with likely Quake assets. Convert glTF's Y-up data on
+engine-test and reduces friction with likely Quake assets. Convert glTF's Y-up data on
 import and lock the conversion down with an asymmetric test map.
 
 Keep back-face culling disabled until winding is validated numerically,
@@ -51,7 +51,7 @@ alone.
 
 - `engine` owns plain CPU asset descriptions, GPU upload, materials, scene
   rendering, and reusable rendering services.
-- `viewer` owns the event loop, free camera, map composition, and the first
+- `demo` owns the event loop, free camera, map composition, and the first
   format importers.
 - Parser dependencies do not become renderer dependencies. Promote stable
   import utilities into `engine` only when a second consumer justifies it.
@@ -82,10 +82,10 @@ feature itself requires it.
 
 - The shared depth image has a full early/late depth barrier before every
   depth-using render pass, including its clear.
-- Debug-utils errors are copied into an owned log. The demo checks the log
+- Debug-utils errors are copied into an owned log. The engine-test checks the log
   during operation and after teardown; warnings remain nonfatal.
 - Running, suspended, retry-pending, and failed recreation states are
-  distinct. Retry reuses the normal resize path with bounded demo backoff:
+  distinct. Retry reuses the normal resize path with bounded engine-test backoff:
   50 ms initially, doubling to one second, with at most eight attempts.
 - Suspended rendering stops redraw requests. Zero window or surface extents
   return before the recreation idle wait; a nonzero resize retries.
@@ -97,7 +97,7 @@ run resized from 839x1372 to 739x1372. Focused reviews found no blockers.
 
 **Limits:** the depth hazard was established by inspection, not reproduced.
 Frame-state transitions and backoff are unit-tested; real renderer fault
-injection and demo event-loop retry automation were not performed. Lavapipe
+injection and engine-test event-loop retry automation were not performed. Lavapipe
 was not run. Fence, acquisition, recreation, upload, and shutdown waits can
 still block, so automation retains an external timeout. Finite-wait policy and
 native surface reconstruction remain deferred rather than adding speculative
@@ -129,7 +129,7 @@ runtime-tested. Lavapipe was not run.
 
 **Result: complete**
 
-- Extract the final viewer application into `crates/viewer`.
+- Extract the final demo application into `crates/demo`.
 - Define plain CPU mesh, material, texture, and flattened-instance descriptions.
 - Import triangle lists, positions, texture coordinates, indices, node
   transforms,
@@ -147,25 +147,25 @@ runtime-tested. Lavapipe was not run.
 - Use unlit texturing or derivative-based flat shading until the normal-bearing
   interface arrives.
 
-**Exit criteria:** the viewer loads and explores a small asymmetric glTF map
+**Exit criteria:** the demo loads and explores a small asymmetric glTF map
 that exposes axis, scale, winding, and UV mistakes. Invalid inputs produce
-actionable errors, and `demo` remains independent of parser dependencies.
+actionable errors, and `engine-test` remains independent of parser dependencies.
 
 Only textures referenced by `baseColorTexture` are imported. The subset accepts
 8-bit luma, RGB, and RGBA images, plus nearest/linear non-mipmapped sampling
 with matching repeat or clamp-to-edge wrap modes. COLOR_0, skinning, morph
 targets, MASK/BLEND, and required extensions are rejected explicitly. Asset
 provenance is recorded in
-[`crates/viewer/assets/ASSETS.md`](../crates/viewer/assets/ASSETS.md).
+[`crates/demo/assets/ASSETS.md`](../crates/demo/assets/ASSETS.md).
 
-The viewer now defaults to `reactor_painted_lit.glb`, an original industrial
+The demo now defaults to `reactor_painted_lit.glb`, an original industrial
 space station generated by
 [`tools/reactor-map`](../tools/reactor-map/README.md) with baked lighting. It replaced a small control room built from Kenney's CC0 Space
 Station Kit, which the verification below refers to as the station GLB. The
 asymmetric map now lives in the importer tests.
 
 **Verification:** 174 tests, formatting, locked all-target checks, strict
-Clippy, rustdoc, Markdown links, and diff checks pass. The NVIDIA demo
+Clippy, rustdoc, Markdown links, and diff checks pass. The NVIDIA engine-test
 destruction self-test passes with synchronization validation. Native Wayland
 interaction tests covered movement, mouse-look, capture release, focus-loss
 clearing, resize, and clean shutdown. The station GLB also passed portrait and
@@ -235,7 +235,7 @@ Profile before optimizing. Add only the capabilities justified by the map:
 - Additional passes only for concrete composition needs.
 
 **Exit criteria:** recorded frame-time, loading-time, and memory baselines are
-met during a long viewer session without unbounded resource growth.
+met during a long demo session without unbounded resource growth.
 
 ### R7 — Optional Quake map compatibility
 
@@ -252,7 +252,7 @@ a separate model-import path.
 
 - Complete the asset provenance manifest and runtime-relative asset packaging.
 - Document clean-build and dependency instructions for consumers.
-- Add viewer settings such as FOV, movement speed, and inverted look where
+- Add demo settings such as FOV, movement speed, and inverted look where
   useful.
 - Add screenshot or GPU-readback checks for import and lighting regressions.
 - Add Linux and macOS continuous integration where honest Vulkan environments
@@ -264,10 +264,10 @@ no Vulkan/VMA diagnostics.
 
 ## 4. Engine change policy
 
-Engine edits remain small, independent, reviewable patches with a named viewer
+Engine edits remain small, independent, reviewable patches with a named demo
 driver, regression tests, public API documentation where applicable, and
 runtime validation. Game-independent importer experiments may remain in
-`viewer` until their boundary stabilizes.
+`demo` until their boundary stabilizes.
 
 Do not bundle renderer redesigns into asset-content patches. Do not introduce
 an ECS, render graph, runtime, or universal asset abstraction without a concrete
@@ -278,7 +278,7 @@ requirement.
 - Run formatting, locked all-target checks, strict Clippy, all tests, rustdoc
   with warnings denied, and diff checks.
 - Keep Markdown lines at or below 80 columns and validate documentation links.
-- Keep `viewer` and `demo` free of direct Vulkan backend imports.
+- Keep `demo` and `engine-test` free of direct Vulkan backend imports.
 - Exercise the actual camera and imported map; unit tests and exit code 0 are
   not substitutes for visual and input verification.
 - Capture screenshots after rendering changes and test resize, focus loss,
@@ -292,7 +292,7 @@ requirement.
 
 1. **Free camera on the existing Viking room — complete.** R1 added the
    controller, input/focus behavior, and runtime validation described above.
-2. **Restricted glTF import into the viewer — complete.** R2 added the
+2. **Restricted glTF import into the demo — complete.** R2 added the
    asymmetric map, typed import failures, and axis/scale/winding/UV checks.
 3. **Rendering essentials and import performance.** Add mipmaps and measure
    upload and scene construction before optimizing them.
@@ -300,10 +300,10 @@ requirement.
 Follow with the normal-bearing lighting interface in R4. Keep each patch
 independent and reviewable.
 
-## 7. Initial viewer definition of done
+## 7. Initial demo definition of done
 
-A user can start `viewer`, load a properly licensed static glTF map, and explore
+A user can start `demo`, load a properly licensed static glTF map, and explore
 it with the free camera. Geometry, materials, and coordinate conversion are
-visually and numerically verified. The original `demo` still runs, external
+visually and numerically verified. The original `engine-test` still runs, external
 assets have recorded provenance, and runtime validation produces no unhandled
 errors or diagnostics.

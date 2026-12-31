@@ -1,6 +1,6 @@
 """Geometry kit: every surface is an "island" with its own flat UV rectangle.
 
-World space is right-handed, Z-up, in metres (the viewer's convention).
+World space is right-handed, Z-up, in metres (the demo's convention).
 """
 
 import math

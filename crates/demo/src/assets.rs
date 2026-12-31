@@ -31,16 +31,16 @@ mod tests {
 
     #[test]
     fn finds_packaged_assets_in_both_layouts() {
-        let root = std::env::temp_dir().join(format!("viewer-assets-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("demo-assets-{}", std::process::id()));
         let flat = root.join("flat");
-        let bundle = root.join("viewer.app/Contents");
+        let bundle = root.join("demo.app/Contents");
         fs::create_dir_all(flat.join("assets")).unwrap();
         fs::create_dir_all(bundle.join("MacOS")).unwrap();
         fs::create_dir_all(bundle.join("Resources/assets")).unwrap();
 
-        let found_flat = packaged(&flat.join("viewer"));
-        let found_bundle = packaged(&bundle.join("MacOS/viewer"));
-        let missing = packaged(&root.join("viewer"));
+        let found_flat = packaged(&flat.join("demo"));
+        let found_bundle = packaged(&bundle.join("MacOS/demo"));
+        let missing = packaged(&root.join("demo"));
         fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(found_flat, Some(flat.join("assets")));

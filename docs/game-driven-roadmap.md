@@ -40,7 +40,7 @@ desirable only after this loop is stable.
 - A large content pipeline, procedural levels, or AAA-scale art production.
 - An ECS, general render graph, bindless framework, or multiple graphics
   backends without a concrete requirement.
-- An engine-owned application runtime until the game and demo demonstrate
+- An engine-owned application runtime until the game and engine-test demonstrate
   duplicated runtime code that justifies one.
 
 ## 2. Workspace and responsibility boundaries
@@ -50,7 +50,7 @@ The intended workspace grows from two crates to three:
 - `crates/engine`: reusable engine library with rendering, GPU resources, scene
   representation, and reusable runtime services promoted by actual use. Its
   Vulkan backend remains private.
-- `crates/demo`: small Viking-room demonstration of the public engine API.
+- `crates/engine-test`: small Viking-room demonstration of the public engine API.
   Preserve it as a compact example and regression smoke test.
 - `crates/game`: working name for the new FPS binary. It owns game rules,
   levels, input policy, player controller, weapons, AI, game states, and game
@@ -58,7 +58,7 @@ The intended workspace grows from two crates to three:
 
 ### Boundaries
 
-- `game` and `demo` depend on `engine` through its public API. Neither imports
+- `game` and `engine-test` depend on `engine` through its public API. Neither imports
   `ash`, `ash-window`, `vk-mem`, SPIR-V reflection internals, or other backend
   implementation details.
 - Game-specific rules, enemy behavior, weapon behavior, level format, and
@@ -123,7 +123,7 @@ not exercise. They remain open until fixed and verified.
 - Either support surface-format changes by querying the new format and
   rebuilding dependent state, or reject them explicitly without an endless retry
   loop.
-- Make final device loss visible in the demo/game exit status instead of
+- Make final device loss visible in the engine-test/game exit status instead of
   printing unconditional shutdown success.
 
 ### Exit criteria
@@ -134,7 +134,7 @@ not exercise. They remain open until fixed and verified.
   busy-spins indefinitely.
 - The self-test cannot hang indefinitely or report success after a timeout,
   incomplete test, or final device loss.
-- Normal demo rendering, resize, suspension/restoration where supported, and
+- Normal engine-test rendering, resize, suspension/restoration where supported, and
   close remain validation-clean on NVIDIA.
 
 ## 4. Milestone 1 — Greybox movement vertical slice
@@ -166,7 +166,7 @@ not exercise. They remain open until fixed and verified.
   high-speed movement, and zero-sized deltas; the player cannot tunnel through
   level geometry at the defined timestep.
 - A long frame or focus loss cannot produce an unbounded simulation jump.
-- The game and original demo both build and run without backend imports or
+- The game and original engine-test both build and run without backend imports or
   Vulkan validation errors.
 
 ## 5. Milestone 2 — Combat vertical slice
@@ -285,7 +285,7 @@ not exercise. They remain open until fixed and verified.
 - Long-session testing shows no unbounded resource growth and no Vulkan/VMA
   diagnostics.
 - Runtime tests have enforced timeouts and truthful exit statuses.
-- The original demo still runs, and both executables respect the private-backend
+- The original engine-test still runs, and both executables respect the private-backend
   boundary.
 - Known unsupported platforms or surface configurations are documented rather
   than left as ambiguous retry loops.
@@ -317,7 +317,7 @@ as a separate engine redesign:
 
 - Run formatting, locked all-target checks, strict Clippy, all tests, rustdoc
   with warnings denied, and diff checks.
-- Keep `game` and `demo` free of direct backend dependencies and imports.
+- Keep `game` and `engine-test` free of direct backend dependencies and imports.
 - Run actual playtests for every playable milestone; unit tests and a
   presented-frame status are not substitutes for input, visual, or game-state
   verification.

@@ -1,7 +1,7 @@
 """Places sounds in a map as glTF nodes with custom properties.
 
 `build.py` calls this for every map. To change the sounds without rebuilding:
-python3 tools/reactor-map/emitters.py crates/viewer/assets/reactor_*.glb
+python3 tools/reactor-map/emitters.py crates/demo/assets/reactor_*.glb
 """
 import json
 import struct

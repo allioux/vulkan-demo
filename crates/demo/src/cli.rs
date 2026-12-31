@@ -7,7 +7,7 @@ use std::{
 use eyre::{Result, bail, eyre};
 
 pub(crate) const USAGE: &str = "\
-Usage: viewer [--map] [MAP]
+Usage: demo [--map] [MAP]
 
 MAP is a bundled map name, such as `reactor_painted`, or a path to a .glb/.gltf file.
 

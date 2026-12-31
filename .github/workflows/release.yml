@@ -13,6 +13,8 @@ permissions:
 env:
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   RUST_VERSION: "1.101.0"
+  # The launcher compares this with the latest release to update itself.
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 jobs:
   linux:
@@ -33,23 +35,25 @@ jobs:
       - name: Build
         run: |
           git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
-          cargo build --release --locked -p viewer -p launcher
+          cargo build --release --locked -p demo -p launcher
       - name: Package
         run: |
-          mkdir -p dist/viewer
-          cp target/release/viewer packaging/readme.txt dist/viewer/
-          cp -r crates/viewer/assets dist/viewer/
-          cp target/release/launcher dist/play
-          strip dist/viewer/viewer dist/play
-          (cd dist && zip -r ../viewer-linux-x86_64.zip viewer)
+          mkdir -p dist/demo
+          cp target/release/demo dist/demo/demo
+          cp packaging/readme.txt dist/demo/
+          cp -r crates/demo/assets dist/demo/
+          mkdir -p dist/launcher
+          cp target/release/launcher dist/launcher/demo
+          strip dist/demo/demo dist/launcher/demo
+          (cd dist && zip -r ../game-linux.zip demo)
           # Unlike a bare download, an archive keeps the file executable.
-          tar -C dist -czf play-linux.tar.gz play
+          (cd dist/launcher && zip ../../demo-linux.zip demo)
       - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
-            viewer-linux-x86_64.zip
-            play-linux.tar.gz
+            game-linux.zip
+            demo-linux.zip
           if-no-files-found: error
 
   windows:
@@ -72,20 +76,21 @@ jobs:
             -machine:x64 -out:target/vulkan/vulkan-1.lib
           # A static C runtime spares players the Visual C++ redistributable.
           export RUSTFLAGS="-C target-feature=+crt-static -L native=$(cygpath -m "$PWD/target/vulkan")"
-          cargo "+$RUST_VERSION" build --release --locked -p viewer -p launcher --target x86_64-pc-windows-msvc
+          cargo "+$RUST_VERSION" build --release --locked -p demo -p launcher --target x86_64-pc-windows-msvc
       - name: Package
         run: |
-          mkdir -p dist/viewer
-          cp target/x86_64-pc-windows-msvc/release/viewer.exe packaging/readme.txt dist/viewer/
-          cp -r crates/viewer/assets dist/viewer/
-          cp target/x86_64-pc-windows-msvc/release/launcher.exe play-windows.exe
-          cd dist && 7z a ../viewer-windows-x86_64.zip viewer
+          mkdir -p dist/demo
+          cp target/x86_64-pc-windows-msvc/release/demo.exe dist/demo/demo.exe
+          cp packaging/readme.txt dist/demo/
+          cp -r crates/demo/assets dist/demo/
+          cp target/x86_64-pc-windows-msvc/release/launcher.exe demo-windows.exe
+          cd dist && 7z a ../game-windows.zip demo
       - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
-            viewer-windows-x86_64.zip
-            play-windows.exe
+            game-windows.zip
+            demo-windows.exe
           if-no-files-found: error
 
   macos:
@@ -113,36 +118,41 @@ jobs:
             target/vulkan/libvulkan.dylib
           export RUSTFLAGS="-L native=$PWD/target/vulkan -C link-arg=-Wl,-rpath,@executable_path/../Frameworks"
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo "+$RUST_VERSION" build --release --locked -p viewer -p launcher --target "$target"
+            cargo "+$RUST_VERSION" build --release --locked -p demo -p launcher --target "$target"
           done
       - name: Package
         run: |
-          contents=dist/viewer/viewer.app/Contents
+          if [ -n "$RELEASE_TAG" ]; then
+            for plist in packaging/macos/*.plist; do
+              plutil -replace CFBundleShortVersionString -string "${RELEASE_TAG#v}" "$plist"
+            done
+          fi
+          contents=dist/demo/demo.app/Contents
           mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
-          lipo -create -output "$contents/MacOS/viewer" target/*-apple-darwin/release/viewer
+          lipo -create -output "$contents/MacOS/demo" target/*-apple-darwin/release/demo
           cp packaging/macos/Info.plist "$contents/"
-          cp -R crates/viewer/assets "$contents/Resources/"
+          cp -R crates/demo/assets "$contents/Resources/"
           cp target/vulkan/libvulkan.dylib "$contents/Frameworks/libMoltenVK.dylib"
           cp target/vulkan/MoltenVK/LICENSE "$contents/Resources/MoltenVK-LICENSE.txt"
-          cp packaging/readme.txt dist/viewer/
-          otool -L "$contents/MacOS/viewer"
-          otool -L "$contents/MacOS/viewer" | grep -q "@rpath/libMoltenVK.dylib"
-          codesign --force --deep --sign - dist/viewer/viewer.app
-          codesign --verify --deep --strict dist/viewer/viewer.app
-          ditto -c -k --keepParent dist/viewer viewer-macos.zip
-          contents=dist/play.app/Contents
+          cp packaging/readme.txt dist/demo/
+          otool -L "$contents/MacOS/demo"
+          otool -L "$contents/MacOS/demo" | grep -q "@rpath/libMoltenVK.dylib"
+          codesign --force --deep --sign - dist/demo/demo.app
+          codesign --verify --deep --strict dist/demo/demo.app
+          ditto -c -k --keepParent dist/demo game-macos.zip
+          contents=dist/demo.app/Contents
           mkdir -p "$contents/MacOS"
-          lipo -create -output "$contents/MacOS/launcher" target/*-apple-darwin/release/launcher
+          lipo -create -output "$contents/MacOS/demo" target/*-apple-darwin/release/launcher
           cp packaging/macos/Launcher.plist "$contents/Info.plist"
-          codesign --force --sign - dist/play.app
-          codesign --verify --strict dist/play.app
-          ditto -c -k --keepParent dist/play.app play-macos.zip
+          codesign --force --sign - dist/demo.app
+          codesign --verify --strict dist/demo.app
+          ditto -c -k --keepParent dist/demo.app demo-macos.zip
       - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
-            viewer-macos.zip
-            play-macos.zip
+            game-macos.zip
+            demo-macos.zip
           if-no-files-found: error
 
   release:
@@ -160,16 +170,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'NOTES'
-          Download the file for your system and open it. It installs the game, keeps
-          it up to date, and starts it.
+          Download the file for your system, put it in the folder of your choice, and
+          open it. It downloads the game into a `demo-files` folder next to it and
+          keeps both up to date. To remove everything, delete the two.
 
-          - **Windows:** `play-windows.exe`. If Windows shows a warning, choose
+          - **Windows:** `demo-windows.exe`. If Windows shows a warning, choose
             **More info**, then **Run anyway**.
-          - **macOS 12 or later:** `play-macos.zip`. macOS blocks it the first time:
+          - **macOS 12 or later:** `demo-macos.zip`. macOS blocks it the first time:
             open **System Settings > Privacy & Security** and choose **Open Anyway**.
-          - **Linux:** `play-linux.tar.gz`. Extract it and run `./play`.
+            Allow access to the folder if macOS asks for it.
+          - **Linux:** `demo-linux.zip`. Extract it and run `./demo`.
 
           Windows and Linux need a graphics driver that supports Vulkan 1.4.
           NOTES
-          gh release create "$GITHUB_REF_NAME" viewer-* play-* --repo "$GITHUB_REPOSITORY" \
+          gh release create "$GITHUB_REF_NAME" game-* demo-* --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" --notes-file notes.md
