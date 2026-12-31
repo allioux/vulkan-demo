@@ -239,6 +239,10 @@ fn loads_reactor_maps_with_matching_geometry() {
     assert!(tiled.materials.iter().any(|material| {
         material.base_color_texture != 0 && material.sampler.address_mode == AddressMode::Repeat
     }));
+
+    let [lit, tiled] = ["reactor_painted_lit.glb", "reactor_painted.glb"].map(load_without_images);
+    assert!(index_count(&lit) > 0);
+    assert_eq!(index_count(&lit), index_count(&tiled));
 }
 
 #[test]

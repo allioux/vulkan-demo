@@ -63,7 +63,7 @@ def rail(k, p0, p1, step=2.0):
         t = i / n
         x, y, z = x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, z0 + (z1 - z0) * t
         k.box(x - .04, x + .04, y - .04, y + .04, z, z + 1.04, "dark", "du")
-    for h, w, m in ((1.08, .09, "orange"), (.72, .04, "steel"),
+    for h, w, m in ((1.08, .09, "rail"), (.72, .04, "steel"),
                     (.38, .04, "steel")):
         k.beam((x0, y0, z0 + h), (x1, y1, z1 + h), w, w, m, caps=h > 1)
     k.beam((x0, y0, z0 + .08), (x1, y1, z1 + .08), .03, .16, "dark")
@@ -131,7 +131,9 @@ def slab(k, x0, x1, y0, y1, z, under="wall_dark", top="tread", t=.4, lit=None):
             else:
                 x, y = (x0 + x1) / 2, y0 + ly * c
                 a = (x - .1, x + .1, y - .7, y + .7)
-            k.box(*a, z - t - .08, z - t, GLOW[lit], "u", dens=.4)
+            on = not k.slick or i % 6 == 0
+            k.box(*a, z - t - .08, z - t, GLOW[lit] if on else "black", "u",
+                  dens=.4)
 
 
 def crate(k, s=1.2, mat="crate"):
@@ -276,6 +278,51 @@ def bay(k, x, w, h, z, color, tier):
         k.box(x + .3, x + w - .3, 0, .1, z + 3.1, hi, "wall", "f")
 
 
+def slick_wall(k, length, z, h, holes, color):
+    """Continuous horizontal bands and a few slim ribs, in wall coordinates."""
+    def band(z0, z1, depth, mat, margin=.55, **kw):
+        cuts = sorted((a[0] - margin, a[1] + margin) for a in holes
+                      if z0 < a[3] + margin and z1 > a[2] - margin)
+        u = 0
+        for a, b in [*cuts, (length, length)]:
+            if a - u > .05:
+                k.box(u, min(a, length), 0, depth, z0, z1, mat, "f", **kw)
+            u = max(u, b)
+
+    tiers = max(1, round(h / 5))
+    th = h / tiers
+    band(z, z + 1.1, .12, "wall_dark")
+    band(z + 1.1, z + 1.2, .14, "trim")
+    for t in range(1, tiers + 1):
+        top = z + t * th
+        with k.density(.7 if t > 1 else 1):
+            band(top - .75, top - .15, .22, "trim")
+            if t < 3:  # Recess-lit line under the trim.
+                band(top - .87, top - .75, .12, "dark", dens=.4)
+    n = max(1, round(length / 8.5))
+    # Most of the strip is dead; short lit pieces leave the rest in shadow.
+    for i in range(n):
+        u = (i + .5) * length / n
+        t = i % 2 + 1
+        clear = all(u + 2 < a[0] or u - 2 > a[1] for a in holes)
+        if i % 3 == 1 and t <= tiers and clear:
+            top = z + t * th
+            k.box(u - 1.2, u + 1.2, .12, .16, top - .86, top - .76,
+                  GLOW[color], "f", dens=.4)
+    for i in range(n + 1):
+        u = min(max(i * length / n, .2), length - .2)
+        # Ribs stop at doorways and resume above them.
+        z0 = z
+        for a in sorted(holes, key=lambda a: a[2]):
+            if a[0] - .8 < u < a[1] + .8:
+                if a[2] - z0 > 1:
+                    k.box(u - .2, u + .2, 0, .32, z0, a[2] - .1, "wall_dark",
+                          "f")
+                z0 = max(z0, a[3] + 1.6)
+        if z + h - z0 > 1:
+            k.box(u - .2, u + .2, 0, .32, z0, z + h, "wall_dark", "fu")
+
+
 def wall(k, x, y, z, deg, length, h, holes, color, tier=5.0, plain=False):
     """Wall with doorways [(u0, u1, z0, z1, label)], heights absolute."""
     with k.at(x, y, 0, deg):
@@ -286,6 +333,9 @@ def wall(k, x, y, z, deg, length, h, holes, color, tier=5.0, plain=False):
             if a[4] is not None:
                 frame(k, a[0], a[1], a[2], a[3], color, a[4] or None)
         if plain:
+            return
+        if k.slick:
+            slick_wall(k, length, z, h, holes, color)
             return
         n = max(1, round(length / 4))
         w = length / n
@@ -372,16 +422,34 @@ def corridor(k, x, y, z, deg, length, color, w=4.0, h=3.6, windows=False):
                 b.reverse()
             else:
                 t.reverse()
-            k.prism(b, 0, length, "trim")
+            k.prism(b, 0, length, "wall_dark" if k.slick else "trim")
             k.prism(t, 0, length, "wall_dark")
         k.box(0, length, -.45, .45, 0, .03, "grate", "dlr")
         for i in range(n + 1):
+            if k.slick and i % 2 and i < n:
+                continue
             u = min(max(i * s, .2), length - .2)
             o = [(-c, .0), (-c + .6, 0), (-c + .22, .6), (-c + .22, h - .8),
                  (-c + .85, h - .2), (0, h - .2), (0, h), (-c, h)]
             k.prism(o, u - .18, u + .18, "dark", skip=(5, 6, 7))
             k.prism([(-a, b) for a, b in reversed(o)], u - .18, u + .18,
                     "dark", skip=(0, 1, 7))
+        if k.slick:
+            k.box(0, length, -.3, .3, h - .1, h, "dark", "ulr")
+            # One lamp in four works, so corridors alternate light and dark.
+            for i in range(n):
+                u = (i + .5) * s
+                lit = i % 4 == 1
+                k.box(u - 1.1, u + 1.1, -.12, .12, h - .13, h - .1,
+                      GLOW[color] if lit else "black", "u", dens=.4)
+                if lit:
+                    k.lamp((u, 0, h - .2), .5, 55, color, spread=110)
+            k.box(0, length, -c, -c + .03, 1.0, 1.1, "rail", "flr")
+            if not windows:
+                k.box(0, length, c - .03, c, 1.0, 1.1, "rail", "blr")
+            k.sweep([(0, -c + .42, h - .62), (length, -c + .42, h - .62)],
+                    .12, "pipe", 10, .8)
+            return
         for i in range(n):
             u = (i + .5) * s
             lit = k.rng.random() < .85 or i in (0, n - 1)
@@ -420,6 +488,9 @@ def ceiling_grid(k, x0, x1, y0, y1, z, color, step=6.0, lamp=0, drop=1.1):
         n = round((y1 - y0) / step)
         for i in range(1, n):
             y = y0 + (y1 - y0) * i / n
+            if k.slick:
+                k.box(x0, x1, y - .22, y + .22, z - .8, z, "wall_dark", "ulr")
+                continue
             k.box(x0, x1, y - .2, y + .2, z - .25, z, "trim", "ulr")
             k.box(x0, x1, y - .2, y + .2, z - drop, z - drop + .2, "trim",
                   "lr")
@@ -436,12 +507,18 @@ def ceiling_grid(k, x0, x1, y0, y1, z, color, step=6.0, lamp=0, drop=1.1):
             y = y0 + (y1 - y0) * (i + .5) / n
             for j in range(cols):
                 x = x0 + (x1 - x0) * (j + .5) / cols
+                lit = not k.slick or (i * 3 + j * 5) % 7 == 1
                 k.box(x - 1.3, x + 1.3, y - .5, y + .5, z - .45, z - .1,
                       "dark")
                 for d in (-.27, .27):
                     k.box(x - 1.15, x + 1.15, y + d - .15, y + d + .15,
-                          z - .48, z - .45, GLOW[color], "u", dens=.4)
-                if lamp:
+                          z - .48, z - .45,
+                          GLOW[color] if lit else "black", "u", dens=.4)
+                if k.slick:
+                    if lit and lamp:  # A narrow pool of light on the floor.
+                        k.lamp((x, y, z - .6), .8, lamp * 8, color,
+                               spread=62)
+                elif lamp:
                     k.lamp((x, y, z - .6), 2.0, lamp, color)
                 for d in (-1.1, 1.1):
                     k.box(x + d - .04, x + d + .04, y - .04, y + .04, z - .1,
@@ -740,14 +817,15 @@ def coolant_hall(k):
 
     slab(k, -46, -41, 2, 36, L1, lit=AMBER)
     slab(k, -69, -46, 31.5, 36, L1, lit=GREEN)
-    rail(k, (-45.9, 2.1, L1), (-45.9, 9.8, L1))
-    rail(k, (-45.9, 14.2, L1), (-45.9, 31.4, L1))
+    rail(k, (-45.9, 2.1, L1), (-45.9, 12.9, L1))
+    rail(k, (-45.9, 16.6, L1), (-45.9, 31.4, L1))
     rail(k, (-68.9, 31.6, L1), (-45.9, 31.6, L1))
-    # The flight runs along the catwalk edge, clear of the turbines.
-    slab(k, -48.2, -46, 10, 14, L1)
-    rail(k, (-48.1, 10.1, L1), (-48.1, 13.9, L1))
-    rail(k, (-48.1, 13.9, L1), (-46, 13.9, L1))
-    with k.at(-47.1, 2.05, L0):
+    # The flight runs along the catwalk edge, clear of the turbines, with room
+    # to step on between its foot and the south wall.
+    slab(k, -48.2, -46, 13, 16.5, L1)
+    rail(k, (-48.1, 13.1, L1), (-48.1, 16.4, L1))
+    rail(k, (-48.1, 16.4, L1), (-46, 16.4, L1))
+    with k.at(-47.1, 5, L0):
         stairs(k, 1.8, 25)
     for y in (3, 15, 22.5, 30.5):
         k.box(-45.7, -45.1, y - .3, y + .3, L0, L1 - .4, "wall_dark", "ud")
@@ -853,11 +931,13 @@ def links(k):
             crate(k, 1.1)
 
 
-def build():
+def build(theme=None):
+    """`theme` maps an area name to its surface overrides."""
     k = Kit()
-    reactor_hall(k)
-    cargo_bay(k)
-    coolant_hall(k)
-    observation(k)
-    links(k)
+    k.slick = theme is not None
+    for area, make in (("reactor", reactor_hall), ("cargo", cargo_bay),
+                       ("coolant", coolant_hall),
+                       ("observation", observation), ("links", links)):
+        k.theme = theme(area) if theme else {}
+        make(k)
     return k

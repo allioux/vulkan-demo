@@ -31,3 +31,12 @@ by material. Its albedo and normal textures repeat every one to six metres,
 giving about 340 to 850 texels per metre instead of 45. It has no grime or edge
 wear tied to a specific place. Expect shimmering until the renderer supports
 mipmaps.
+
+## Painted reactor map
+
+`reactor_painted_lit.glb` and `reactor_painted.glb` are original too. All their
+surface textures are procedural, from `tools/reactor-map/painted.py`; they use
+no Poly Haven images. The first has baked lighting. The second has none, and
+repeating albedo and normal textures with the lamps listed as above. Its lamps
+and screens also have a base color, so they stay visible without emissive
+support.

@@ -29,6 +29,8 @@ class Kit:
         self.lamps = []
         self.m = Matrix.Identity(4)
         self.scale = 1.0
+        self.theme = {}
+        self.slick = False  # Plain walls instead of varied panelling.
         self.rng = random.Random(seed)
 
     # -- transform and density state ---------------------------------------
@@ -50,6 +52,7 @@ class Kit:
 
     def _add(self, co, uv, polys, mat, dens, smooth=False, src=None):
         co = [self.m @ Vector(c) for c in co]
+        mat = self.theme.get(mat, mat)
         self.islands.append(
             Island(co, uv, polys, mat, dens * self.scale, smooth, src)
         )

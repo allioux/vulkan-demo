@@ -3,7 +3,7 @@
 A Vulkan 1.4 rendering engine in Rust, with a small demo and a free-camera map
 viewer.
 
-![Flying through the reactor map.](/images/reactor.webp)
+![Flying through the reactor map with painted surfaces.](/images/reactor.webp)
 
 ## Requirements
 
@@ -18,14 +18,21 @@ viewer.
 
 ```sh
 cargo run -p viewer
-cargo run -p viewer -- --map reactor_tiled
+cargo run -p viewer -- --map reactor_painted
 cargo run -p viewer -- --map /path/to/map.glb
 ```
 
-`--map` takes a path or the name of a map in `crates/viewer/assets`. The
-default, `reactor`, is a large industrial space station with baked lighting.
-`reactor_unlit` is the same map without lighting, and `reactor_tiled` replaces
-its unique textures with sharper repeating ones. See
+`--map` takes a path or the name of a map in `crates/viewer/assets`:
+
+| Map                   | Surfaces                 | Lighting |
+| --------------------- | ------------------------ | -------- |
+| `reactor_painted_lit` | Painted (default)        | Baked    |
+| `reactor_painted`     | Painted, repeating       | None     |
+| `reactor`             | Photographic             | Baked    |
+| `reactor_unlit`       | Photographic             | None     |
+| `reactor_tiled`       | Photographic, repeating  | None     |
+
+All are versions of the same industrial space station. See
 [`tools/reactor-map`](tools/reactor-map/README.md) to rebuild them and
 `crates/viewer/assets/ASSETS.md` for provenance.
 

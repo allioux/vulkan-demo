@@ -9,6 +9,8 @@ Pillow and NumPy, and the Noto Sans Condensed Black font.
 | `layout.py`   | Rooms, corridors, props, lamps                        |
 | `kit.py`      | Geometry primitives, hidden-face removal, UV packing  |
 | `textures.py` | Procedural panels, signs, screens, sky, planets       |
+| `palette.py`  | Colours and surface kinds of the painted style        |
+| `painted.py`  | Painted textures                                      |
 | `build.py`    | Materials, preview renders, baking, GLB export        |
 
 ## Prepare the textures
@@ -47,6 +49,30 @@ blender -b --python tools/reactor-map/build.py -- \
   --textures target/reactor-map/textures --work target/reactor-map \
   --tiled crates/viewer/assets/reactor_tiled.glb
 ```
+
+## Painted style
+
+This style has simpler walls, high-contrast lighting, and its own textures. It
+needs no Poly Haven images. Use a separate work directory for its bake.
+
+```sh
+python3 tools/reactor-map/textures.py target/reactor-map/textures
+python3 tools/reactor-map/painted.py target/reactor-map/textures
+
+blender -b --python tools/reactor-map/build.py -- --style painted \
+  --textures target/reactor-map/textures --work target/reactor-map/painted-work \
+  --tiled crates/viewer/assets/reactor_painted.glb
+
+blender -b --python tools/reactor-map/build.py -- --style painted \
+  --textures target/reactor-map/textures --work target/reactor-map/painted-work \
+  --samples 128 --exposure 1.7 \
+  --output crates/viewer/assets/reactor_painted_lit.glb
+```
+
+The photographic maps predate a layout fix to the coolant hall stairs. Rebuild
+all three together, because a test compares their geometry.
+
+## Notes
 
 Previews land in the work directory. `--reuse` keeps finished bake passes, for
 example to change only `--exposure`; do not use it after editing the layout.

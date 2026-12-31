@@ -16,6 +16,7 @@ from mathutils import Vector
 sys.path.insert(0, str(Path(__file__).parent))
 import kit as kitlib  # noqa: E402
 import layout  # noqa: E402
+import palette  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--textures", type=Path, required=True)
@@ -24,6 +25,8 @@ ap.add_argument("--output", type=Path, help="map with baked lighting")
 ap.add_argument("--unlit", type=Path, help="map with separate PBR textures")
 ap.add_argument("--tiled", type=Path,
                 help="unlit map with sharp repeating textures; no baking")
+ap.add_argument("--style", choices=("photo", "painted"), default="photo",
+                help="painted needs the output of painted.py")
 ap.add_argument("--preview", nargs="*", help="render named views, no baking")
 ap.add_argument("--atlas", type=int, default=4096)
 ap.add_argument("--texels", type=float, default=45, help="texels per metre")
@@ -31,6 +34,7 @@ ap.add_argument("--samples", type=int, default=48)
 ap.add_argument("--exposure", type=float, default=1.3)
 ap.add_argument("--reuse", action="store_true", help="reuse finished passes")
 args = ap.parse_args(sys.argv[sys.argv.index("--") + 1:])
+PAINTED = args.style == "painted"
 args.work.mkdir(parents=True, exist_ok=True)
 
 # name: (image, metres per repeat, mean albedo, saturation kept, panels, wear)
@@ -45,6 +49,7 @@ SURFACES = {
     "tread": ("metal_plate", 1.6, (.22, .215, .21), .25, .15, .3),
     "grate": ("metal_plate", 1.2, (.13, .13, .13), .1, 0, .3),
     "orange": ("green_metal_rust", 2, (.52, .19, .04), .15, .25, 1),
+    "rail": ("green_metal_rust", 2, (.52, .19, .04), .15, .25, 1),
     "pipe": ("rusty_painted_metal", 3, (.30, .33, .35), .3, 0, .4),
     "rust": ("rusty_painted_metal", 3, (.33, .15, .08), .8, 0, .4),
     "crate": ("container_side", 1.6, (.24, .25, .20), .2, .35, .6),
@@ -70,6 +75,7 @@ VIEWS = {
     "cargo_floor": ((58, 16, -2.7), (72, 20, -1)),
     "coolant": ((-43.5, 32.5, 2.4), (-60, 14, -2)),
     "coolant_floor": ((-49.5, 6, -2.6), (-60, 20, -2)),
+    "coolant_stairs": ((-52.5, 3.2, -2.4), (-46, 11, -1.8)),
     "deck": ((-7, 55, 7.4), (3, 70, 3.5)),
     "deck_floor": ((8, 58, 2.4), (-3, 72, 4)),
     "corr_white": ((18.5, 17, 2.4), (40, 17, 2.2)),
@@ -104,12 +110,24 @@ for backend in ("OPTIX", "CUDA", "HIP"):
 scene.world = bpy.data.worlds.new("space")
 scene.view_settings.view_transform = "Standard"
 cy = scene.cycles
-cy.max_bounces, cy.diffuse_bounces = 6, 6
+# Fewer bounces keep the shadows of the painted style deep.
+cy.max_bounces = cy.diffuse_bounces = 2 if PAINTED else 6
 cy.sample_clamp_indirect = 4
 cy.use_light_tree = True
 cy.use_adaptive_sampling = False
 
-k = layout.build()
+k = layout.build(palette.theme if PAINTED else None)
+if PAINTED:
+    # Paler lamps let the painted colours show; red stays pure.
+    def pale(color, amount=.32):
+        return tuple(c + (1 - c) * amount for c in color)
+
+    for name in ("amber", "green", "blue"):
+        color, power = LIGHTS[f"glow_{name}"]
+        LIGHTS[f"glow_{name}"] = (pale(color), power)
+    k.lamps = [(kind, p, size, power,
+                color if color == layout.RED else pale(color), d, spread)
+               for kind, p, size, power, color, d, spread in k.lamps]
 total = len(k.islands)
 islands = kitlib.cull_hidden(k.islands)
 log(f"{total} islands, {len(islands)} after hidden-surface removal")
@@ -236,6 +254,25 @@ def surface_graph(n, name):
     return col, normal
 
 
+def painted_graph(n, name):
+    """Repeating painted texture plus a soft highlight along edges."""
+    def tile(kind, color):
+        return n.new("TexImage", (uv(n, "tile"),),
+                     image=image(args.textures / f"paint_{name}{kind}.jpg",
+                                 color))
+
+    col = tile("", True)
+    normal = n.new("NormalMap", {"Color": tile("_normal", False)},
+                   uv_map="tile")
+    b = n.new("Bevel", {"Radius": .035}, samples=6)
+    d = n.new("VectorMath", (b, n.new("NewGeometry", out=1)),
+              operation="DOT_PRODUCT", out=1)
+    ao = n.new("AmbientOcclusion", {"Distance": .2}, out=1, samples=6)
+    e = n.math("MULTIPLY", n.math("SUBTRACT", .985, d), 8, clamp=True)
+    e = n.math("MULTIPLY", n.math("MULTIPLY", e, ao), .4)
+    return n.mix(e, col, (.80, .76, .66, 1)), normal
+
+
 def make_material(name, mode, target=None, albedo=None):
     """mode: "full" (preview), "albedo" or "light"; target: bake image."""
     n = Nodes(f"{name}.{mode}")
@@ -252,7 +289,7 @@ def make_material(name, mode, target=None, albedo=None):
                 col = n.new("TexImage", (uv(n, "bake"),), image=albedo)
             out = n.new("BsdfDiffuse", (col,))
     else:
-        col, normal = surface_graph(n, name)
+        col, normal = (painted_graph if PAINTED else surface_graph)(n, name)
         if mode == "light":
             col = n.new("TexImage", (uv(n, "bake"),), image=albedo)
         out = n.new("BsdfDiffuse", {"Color": col, "Normal": normal})
@@ -265,15 +302,36 @@ def make_material(name, mode, target=None, albedo=None):
     return mat
 
 
+def metric_uv(isl):
+    """UVs in metres; axis-aligned surfaces share one world-space grid."""
+    co = np.array([tuple(c) for c in isl.co])
+    if not isl.smooth:
+        a, b, c = co[list(isl.polys[0][:3])]
+        n = np.cross(b - a, c - a)
+        n /= max(np.linalg.norm(n), 1e-12)
+        axis = int(np.abs(n).argmax())
+        if abs(n[axis]) > .999:
+            s = np.sign(n[axis])
+            if axis == 2:
+                return np.stack([co[:, 0] * s, co[:, 1]], 1)
+            u = co[:, 1] * s if axis == 0 else -co[:, 0] * s
+            return np.stack([u, co[:, 2]], 1)
+    return np.array(isl.uv, float)
+
+
 def make_mesh(index):
     """Join all islands of one atlas; no vertices are shared between them."""
     co, faces, buv, suv, mats, smooth, names = [], [], [], [], [], [], {}
+    tuv = []
     for isl, (atlas, px) in zip(islands, placed):
         if atlas != index:
             continue
         o = len(co)
         co.extend(isl.co)
         slot = names.setdefault(isl.mat, len(names))
+        tile = None
+        if PAINTED and isl.mat in palette.PAINTED:
+            tile = metric_uv(isl) / palette.PAINTED[isl.mat][1]
         for p in isl.polys:
             faces.append([o + i for i in p])
             mats.append(slot)
@@ -281,10 +339,11 @@ def make_mesh(index):
             for i in p:
                 buv.append(px[i])
                 suv.append(isl.src[i] if isl.src else (0, 0))
+                tuv.append(tile[i] if tile is not None else (0, 0))
     me = bpy.data.meshes.new(f"atlas{index}")
     me.from_pydata(co, [], faces)
     me.polygons.foreach_set("use_smooth", smooth)
-    for name, data in (("bake", buv), ("src", suv)):
+    for name, data in (("bake", buv), ("src", suv), ("tile", tuv)):
         layer = me.uv_layers.new(name=name)
         layer.uv.foreach_set("vector", np.array(data, np.float32).ravel())
     for name in names:
@@ -469,10 +528,46 @@ def denoise(data, name):
     return np.maximum(px, 0)
 
 
+def smooth_thin(clean, raw, index, limit=20, reach=6):
+    """Filter narrow islands on their own.
+
+    The denoiser sees the whole atlas and bleeds light between neighbouring
+    strips, so these use the raw samples, averaged along their length.
+    """
+    for (atlas, px) in placed:
+        if atlas != index:
+            continue
+        x0, y0 = np.floor(px.min(0) * args.atlas + 1e-6).astype(int)
+        x1, y1 = np.floor(px.max(0) * args.atlas + 1e-6).astype(int) + 1
+        if min(x1 - x0, y1 - y0) > limit:
+            continue
+        a = raw[y0:y1, x0:x1].astype(np.float64)
+        for axis in (0, 1):
+            n = a.shape[axis]
+            # Average along the strip, and only lightly across it.
+            m = min(reach if n == max(a.shape[:2]) else 1, n - 1)
+            c = np.cumsum(a, axis)
+            c = np.concatenate([np.zeros_like(c.take([0], axis)), c], axis)
+            i = np.arange(n)
+            lo, hi = np.maximum(i - m, 0), np.minimum(i + m + 1, n)
+            shape = [1, 1, 1]
+            shape[axis] = n
+            a = (c.take(hi, axis) - c.take(lo, axis)) / (hi - lo).reshape(
+                shape)
+        # Extend into the padding so that bilinear sampling stays clean.
+        pad = 2
+        clean[max(y0 - pad, 0):y1 + pad, max(x0 - pad, 0):x1 + pad] = np.pad(
+            a, ((min(pad, y0), pad), (min(pad, x0), pad), (0, 0)), "edge")
+    return clean
+
+
 def tonemap(x):
     """ACES-style curve with a little highlight desaturation, sRGB output."""
     x = x + np.maximum(x.max(-1, keepdims=True) - 1.5, 0) * .06
     x = x * .72
+    if PAINTED:  # Contrast around mid-grey, applied to luminance.
+        lum = np.maximum(x.max(-1, keepdims=True), 1e-5)
+        x = x * np.clip((lum / .18) ** .3, .4, 1.15)
     x = x * (2.51 * x + .03) / (x * (2.43 * x + .59) + .14)
     return srgb(x)
 
@@ -491,7 +586,7 @@ def bake_unlit():
     """Lighting-free textures: albedo, tangent-space normal and emission."""
     normal = bake("NORMAL", 4, "normal")
     emis = bake("EMIT", 1, "emit")
-    albedo = bake("DIFFUSE", 12, "albedo", passes=("COLOR",))
+    albedo = bake("DIFFUSE", 32 if PAINTED else 12, "albedo", passes=("COLOR",))
     for i in range(n_atlas):
         e = np.load(emis[i]).astype(np.float32)
         yield {"base": to_bytes(srgb(np.load(albedo[i]).astype(np.float32))),
@@ -502,7 +597,7 @@ def bake_unlit():
 
 def bake_lit():
     emis = bake("EMIT", 1, "emit")
-    albedo = bake("DIFFUSE", 12, "albedo", passes=("COLOR",))
+    albedo = bake("DIFFUSE", 32 if PAINTED else 12, "albedo", passes=("COLOR",))
     images = []
     for i, f in enumerate(albedo):
         im = bpy.data.images.new(f"albedo_tex{i}", args.atlas, args.atlas,
@@ -522,13 +617,16 @@ def bake_lit():
         if args.reuse and cache.exists():
             lm = np.load(cache).astype(np.float32)
         else:
-            lm = denoise(np.load(light[i]).astype(np.float32), f"light{i}")
+            raw = np.load(light[i]).astype(np.float32)
+            lm = smooth_thin(denoise(raw, f"light{i}"), raw, i)
             np.save(cache, lm.astype(np.float16))
+        if PAINTED:  # Roll off surfaces close to a lamp instead of clipping.
+            lm = lm / (1 + lm.max(-1, keepdims=True) / 5)
         a = np.load(albedo[i]).astype(np.float32)
         e = np.load(emis[i]).astype(np.float32)
         # Compress visible lamps so that they keep their hue.
         e *= 2.4 / (2.4 + e.max(-1, keepdims=True))
-        rgb = tonemap(a * (lm * args.exposure + .012) + e)
+        rgb = tonemap(a * (lm * args.exposure + (.035 if PAINTED else .012)) + e)
         rgb = rgb * 255 + rng.random(rgb.shape[:2])[..., None]
         log("composited", i)
         yield {"base": np.flipud(np.clip(rgb, 0, 255).astype(np.uint8))}
@@ -801,23 +899,6 @@ def surface_tile(name):
     return to_bytes(srgb(col)), to_bytes(n * .5 + .5), metres
 
 
-def metric_uv(isl):
-    """UVs in metres; axis-aligned surfaces share one world-space grid."""
-    co = np.array([tuple(c) for c in isl.co])
-    if not isl.smooth:
-        a, b, c = co[list(isl.polys[0][:3])]
-        n = np.cross(b - a, c - a)
-        n /= max(np.linalg.norm(n), 1e-12)
-        axis = int(np.abs(n).argmax())
-        if abs(n[axis]) > .999:
-            s = np.sign(n[axis])
-            if axis == 2:
-                return np.stack([co[:, 0] * s, co[:, 1]], 1)
-            u = co[:, 1] * s if axis == 0 else -co[:, 0] * s
-            return np.stack([u, co[:, 2]], 1)
-    return np.array(isl.uv, float)
-
-
 def uv_frames(co, tex, tri):
     """Normals and tangents of split-vertex geometry, from its own UVs."""
     co, tex, tri = np.array(co), np.array(tex), np.array(tri)
@@ -852,21 +933,32 @@ def export_tiled(path):
         material = {"pbrMetallicRoughness": pbr}
         metres = 1.0
         if name in LIGHTS:
-            pbr["baseColorFactor"] = black
             color, power = LIGHTS[name]
+            # Painted lamps show their colour even without emissive support.
+            pbr["baseColorFactor"] = [*color, 1] if PAINTED else black
             top = max(1, *(c * power for c in color))
             material["emissiveFactor"] = [c * power / top for c in color]
         elif name == "sign":
             pbr["baseColorTexture"] = decals
         elif name == "screen":
-            pbr["baseColorFactor"] = black
+            if PAINTED:
+                pbr["baseColorTexture"] = decals
+            else:
+                pbr["baseColorFactor"] = black
             material.update(emissiveTexture=decals, emissiveFactor=[1, 1, 1])
         else:
-            base, normal, metres = surface_tile(name)
-            pbr["baseColorTexture"] = glb.texture(
-                encode(base, f"tile_{name}"), name, True)
+            if PAINTED:
+                metres = palette.PAINTED[name][1]
+                base, normal = (
+                    (args.textures / f"paint_{name}{kind}.jpg").read_bytes()
+                    for kind in ("", "_normal"))
+            else:
+                base, normal, metres = surface_tile(name)
+                base = encode(base, f"tile_{name}")
+                normal = encode(normal, f"tile_{name}_normal")
+            pbr["baseColorTexture"] = glb.texture(base, name, True)
             material["normalTexture"] = glb.texture(
-                encode(normal, f"tile_{name}_normal"), f"{name}_normal", True)
+                normal, f"{name}_normal", True)
         co, tex, tri = [], [], []
         for isl in members:
             tri.extend(triangles(isl, len(co)))
