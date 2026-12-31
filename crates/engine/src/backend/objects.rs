@@ -7,14 +7,12 @@ mod macros;
 
 mod allocator;
 mod command_buffer_list;
-mod descriptor_set_list;
 mod device;
 mod instance;
 mod pipeline;
 
 pub use allocator::Allocator;
 pub use command_buffer_list::CommandBufferList;
-pub use descriptor_set_list::DescriptorSetList;
 pub use device::Device;
 pub use instance::Instance;
 pub use pipeline::Pipeline;

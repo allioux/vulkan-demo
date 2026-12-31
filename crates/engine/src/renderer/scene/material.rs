@@ -2,58 +2,45 @@ use std::sync::Arc;
 
 use ash::vk;
 
-use crate::backend::{Base, objects::Sampler};
+use crate::backend::objects::{DescriptorPool, DescriptorSetLayout, Sampler};
+use crate::backend::{Base, Texture};
 use crate::error::{RenderError, Result, VkResultExt};
-use crate::scene::{AddressMode, Filter, SamplerDesc, ShaderProgramId, TextureId};
+use crate::scene::{AddressMode, Filter, MaterialDesc, SamplerDesc, ShaderProgramId, TextureId};
+
+use super::frame_data::CameraBuffers;
 
 pub(crate) struct GpuMaterial {
-    sampler: Arc<Sampler>,
     program_id: ShaderProgramId,
     texture_id: TextureId,
     base_color_factor: [f32; 4],
+    // One set per frame slot. Destroying the pool frees them. They reference the
+    // sampler, the texture, and the shared camera buffers.
+    descriptor_sets: Vec<vk::DescriptorSet>,
+    _descriptor_pool: Arc<DescriptorPool>,
+    // Descriptor sets can access their layout for their entire lifetime.
+    _layout: Arc<DescriptorSetLayout>,
+    _sampler: Arc<Sampler>,
 }
 
 impl GpuMaterial {
     pub(crate) fn new(
         base: &Base,
-        program_id: ShaderProgramId,
-        texture_id: TextureId,
-        base_color_factor: [f32; 4],
-        sampler_desc: SamplerDesc,
+        desc: MaterialDesc,
+        layout: &Arc<DescriptorSetLayout>,
+        texture: &Texture,
+        camera_buffers: &CameraBuffers,
     ) -> Result<Self> {
-        let properties = unsafe {
-            base.instance
-                .get_physical_device_properties(base.device_data.physical_device)
-        };
-        let sampler_info = vk::SamplerCreateInfo::default()
-            .mag_filter(filter(sampler_desc.mag_filter))
-            .min_filter(filter(sampler_desc.min_filter))
-            .address_mode_u(address_mode(sampler_desc.address_mode))
-            .address_mode_v(address_mode(sampler_desc.address_mode))
-            .address_mode_w(address_mode(sampler_desc.address_mode))
-            .anisotropy_enable(sampler_desc.anisotropy)
-            .max_anisotropy(properties.limits.max_sampler_anisotropy)
-            .border_color(vk::BorderColor::INT_OPAQUE_BLACK)
-            .unnormalized_coordinates(false)
-            .compare_enable(false)
-            .compare_op(vk::CompareOp::ALWAYS)
-            .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-            .mip_lod_bias(0.0)
-            .min_lod(0.0)
-            // A positive max LOD is required for minification filter selection.
-            // The Vulkan spec suggests 0.25 for non-mipmapped GL filters.
-            .max_lod(0.25);
-
-        let sampler = Sampler::new(
-            &base.device_data.device,
-            unsafe { base.device_data.device.create_sampler(&sampler_info, None) }
-                .map_vk(RenderError::CreateSampler)?,
-        );
+        let sampler = create_sampler(base, desc.sampler)?;
+        let (descriptor_pool, descriptor_sets) =
+            create_descriptor_sets(base, layout, &sampler, texture, camera_buffers)?;
         Ok(Self {
-            sampler,
-            program_id,
-            texture_id,
-            base_color_factor,
+            program_id: desc.program,
+            texture_id: desc.base_color,
+            base_color_factor: desc.base_color_factor,
+            descriptor_sets,
+            _descriptor_pool: descriptor_pool,
+            _layout: Arc::clone(layout),
+            _sampler: sampler,
         })
     }
 
@@ -69,9 +56,97 @@ impl GpuMaterial {
         self.base_color_factor
     }
 
-    pub(crate) fn sampler_handle(&self) -> vk::Sampler {
-        self.sampler.handle()
+    pub(crate) fn descriptor_set(&self, frame_index: usize) -> vk::DescriptorSet {
+        self.descriptor_sets[frame_index]
     }
+}
+
+fn create_sampler(base: &Base, sampler: SamplerDesc) -> Result<Arc<Sampler>> {
+    let properties = unsafe {
+        base.instance
+            .get_physical_device_properties(base.device_data.physical_device)
+    };
+    let sampler_info = vk::SamplerCreateInfo::default()
+        .mag_filter(filter(sampler.mag_filter))
+        .min_filter(filter(sampler.min_filter))
+        .address_mode_u(address_mode(sampler.address_mode))
+        .address_mode_v(address_mode(sampler.address_mode))
+        .address_mode_w(address_mode(sampler.address_mode))
+        .anisotropy_enable(sampler.anisotropy)
+        .max_anisotropy(properties.limits.max_sampler_anisotropy)
+        .border_color(vk::BorderColor::INT_OPAQUE_BLACK)
+        .unnormalized_coordinates(false)
+        .compare_enable(false)
+        .compare_op(vk::CompareOp::ALWAYS)
+        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+        .mip_lod_bias(0.0)
+        .min_lod(0.0)
+        // A positive max LOD is required for minification filter selection.
+        // The Vulkan spec suggests 0.25 for non-mipmapped GL filters.
+        .max_lod(0.25);
+
+    Ok(Sampler::new(
+        &base.device_data.device,
+        unsafe { base.device_data.device.create_sampler(&sampler_info, None) }
+            .map_vk(RenderError::CreateSampler)?,
+    ))
+}
+
+fn create_descriptor_sets(
+    base: &Base,
+    layout: &Arc<DescriptorSetLayout>,
+    sampler: &Sampler,
+    texture: &Texture,
+    camera_buffers: &CameraBuffers,
+) -> Result<(Arc<DescriptorPool>, Vec<vk::DescriptorSet>)> {
+    let device = &base.device_data.device;
+    let set_count = camera_buffers.len();
+    let pool_sizes = [
+        vk::DescriptorType::UNIFORM_BUFFER,
+        vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+    ]
+    .map(|ty| {
+        vk::DescriptorPoolSize::default()
+            .ty(ty)
+            .descriptor_count(set_count as u32)
+    });
+    let pool_info = vk::DescriptorPoolCreateInfo::default()
+        .pool_sizes(&pool_sizes)
+        .max_sets(set_count as u32);
+    let descriptor_pool = DescriptorPool::new(
+        device,
+        unsafe { device.create_descriptor_pool(&pool_info, None) }
+            .map_vk(RenderError::CreateDescriptorPool)?,
+    );
+
+    let layouts = vec![layout.handle(); set_count];
+    let allocate_info = vk::DescriptorSetAllocateInfo::default()
+        .descriptor_pool(descriptor_pool.handle())
+        .set_layouts(&layouts);
+    let descriptor_sets = unsafe { device.allocate_descriptor_sets(&allocate_info) }
+        .map_vk(RenderError::AllocateDescriptorSets)?;
+
+    let image_info = vk::DescriptorImageInfo::default()
+        .image_layout(texture.layout())
+        .image_view(texture.view())
+        .sampler(sampler.handle());
+    for (frame_index, &descriptor_set) in descriptor_sets.iter().enumerate() {
+        let buffer_info = camera_buffers.buffer_info(frame_index);
+        let writes = [
+            vk::WriteDescriptorSet::default()
+                .dst_set(descriptor_set)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                .buffer_info(std::slice::from_ref(&buffer_info)),
+            vk::WriteDescriptorSet::default()
+                .dst_set(descriptor_set)
+                .dst_binding(1)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(std::slice::from_ref(&image_info)),
+        ];
+        unsafe { device.update_descriptor_sets(&writes, &[]) };
+    }
+    Ok((descriptor_pool, descriptor_sets))
 }
 
 fn filter(value: Filter) -> vk::Filter {

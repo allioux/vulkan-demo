@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{any::Any, rc::Rc};
 
 /// Reclaims completed slots without releasing values when any status or reset fails.
 ///
@@ -25,22 +25,26 @@ pub(crate) fn reclaim_completed_slots<E>(
     Ok(())
 }
 
-/// Defers values until every frame slot has released its reference.
-pub(crate) struct RetirementQueue<T> {
-    slots: Vec<Vec<Arc<T>>>,
+/// Defers dropping values until every frame slot has released its reference.
+///
+/// Each slot releases values in retirement order. A resource can only be destroyed once
+/// nothing references it, so dependents are always retired, and dropped, before their
+/// dependencies, even when slots are reclaimed at different times.
+pub(crate) struct RetirementQueue {
+    slots: Vec<Vec<Rc<dyn Any>>>,
 }
 
-impl<T> RetirementQueue<T> {
+impl RetirementQueue {
     pub(crate) fn new(in_flight_frames: u32) -> Self {
         Self {
             slots: (0..in_flight_frames).map(|_| Vec::new()).collect(),
         }
     }
 
-    pub(crate) fn retire(&mut self, value: T) {
-        let value = Arc::new(value);
+    pub(crate) fn retire(&mut self, value: impl Any) {
+        let value: Rc<dyn Any> = Rc::new(value);
         for slot in &mut self.slots {
-            slot.push(Arc::clone(&value));
+            slot.push(Rc::clone(&value));
         }
     }
 
@@ -52,48 +56,93 @@ impl<T> RetirementQueue<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::cell::RefCell;
 
     use super::*;
 
-    struct DropCounter<'a>(&'a AtomicUsize);
+    type Events = Rc<RefCell<Vec<&'static str>>>;
 
-    impl Drop for DropCounter<'_> {
+    struct DropEvent(&'static str, Events);
+
+    impl Drop for DropEvent {
         fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.1.borrow_mut().push(self.0);
+        }
+    }
+
+    fn retire(queue: &mut RetirementQueue, names: &[&'static str], events: &Events) {
+        for name in names {
+            queue.retire(DropEvent(name, Rc::clone(events)));
         }
     }
 
     #[test]
     fn value_drops_after_every_slot_releases_it() {
-        let drops = AtomicUsize::new(0);
+        let events = Events::default();
         let mut queue = RetirementQueue::new(2);
-        queue.retire(DropCounter(&drops));
+        retire(&mut queue, &["value"], &events);
 
         queue.reclaim_slot(0);
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
         queue.reclaim_slot(0);
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
+        assert!(events.borrow().is_empty());
         queue.reclaim_slot(1);
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(*events.borrow(), ["value"]);
     }
 
     #[test]
     fn values_retired_at_different_times_have_independent_lifetimes() {
-        let first_drops = AtomicUsize::new(0);
-        let second_drops = AtomicUsize::new(0);
+        let events = Events::default();
         let mut queue = RetirementQueue::new(2);
-
-        queue.retire(DropCounter(&first_drops));
+        retire(&mut queue, &["first"], &events);
         queue.reclaim_slot(0);
-        queue.retire(DropCounter(&second_drops));
+        retire(&mut queue, &["second"], &events);
+
         queue.reclaim_slot(1);
-        assert_eq!(first_drops.load(Ordering::Relaxed), 1);
-        assert_eq!(second_drops.load(Ordering::Relaxed), 0);
-
+        assert_eq!(*events.borrow(), ["first"]);
         queue.reclaim_slot(0);
-        assert_eq!(first_drops.load(Ordering::Relaxed), 1);
-        assert_eq!(second_drops.load(Ordering::Relaxed), 1);
+        assert_eq!(*events.borrow(), ["first", "second"]);
+    }
+
+    #[test]
+    fn back_to_back_retirement_drops_dependents_first() {
+        let events = Events::default();
+        let mut queue = RetirementQueue::new(2);
+        retire(&mut queue, &["material", "program", "texture"], &events);
+
+        queue.reclaim_slot(1);
+        assert!(events.borrow().is_empty());
+        queue.reclaim_slot(0);
+        assert_eq!(*events.borrow(), ["material", "program", "texture"]);
+    }
+
+    #[test]
+    fn all_slot_reclamation_preserves_dependency_lifetimes() {
+        let events = Events::default();
+        let mut queue = RetirementQueue::new(2);
+        retire(&mut queue, &["material"], &events);
+        queue.reclaim_slot(0);
+        retire(&mut queue, &["program", "texture"], &events);
+
+        let result: Result<(), ()> = reclaim_completed_slots(
+            2,
+            |_| Ok(true),
+            |_| Ok(()),
+            |frame_index| queue.reclaim_slot(frame_index),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(*events.borrow(), ["material", "program", "texture"]);
+    }
+
+    #[test]
+    fn dropping_the_queue_drops_dependents_first() {
+        let events = Events::default();
+        let mut queue = RetirementQueue::new(2);
+        retire(&mut queue, &["material"], &events);
+        queue.reclaim_slot(0);
+        retire(&mut queue, &["program", "texture"], &events);
+
+        drop(queue);
+        assert_eq!(*events.borrow(), ["material", "program", "texture"]);
     }
 
     #[test]

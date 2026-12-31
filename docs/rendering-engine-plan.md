@@ -103,10 +103,8 @@ crates/
 │       │   └── scene/
 │       │       ├── material.rs
 │       │       ├── mesh.rs
-│       │       ├── object.rs
-│       │       ├── retirement.rs # Scene-resource retirement queues
-│       │       ├── sync.rs # CPU-scene reconciliation and draw ordering
-│       │       └── texture.rs
+│       │       ├── program.rs
+│       │       └── sync.rs # CPU-scene reconciliation and draw ordering
 │       ├── scene.rs        # Public scene inputs, CPU Scene, and opaque IDs
 │       ├── scene/
 │       │   ├── camera.rs
@@ -491,6 +489,12 @@ impl Renderer {
 ```
 
 Design constraints:
+
+> **Simplification:** Descriptor sets now belong to materials, so objects own no
+> GPU resources and are dropped immediately. One retirement queue replaces the
+> per-type queues: a resource can only be destroyed once nothing references it,
+> so retirement order already drops dependents first. Statements about retired
+> objects and per-type reclamation below are historical.
 
 - Each retired value is shared by every frame-slot queue. A slot queue is
   cleared only after that slot’s fence wait and command-buffer reset; the value

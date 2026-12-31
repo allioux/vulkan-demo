@@ -54,6 +54,11 @@ impl CameraBuffers {
         Ok(Self { buffers })
     }
 
+    /// Returns the number of frame slots.
+    pub(crate) fn len(&self) -> usize {
+        self.buffers.len()
+    }
+
     pub(crate) fn buffer_info(&self, frame_index: usize) -> vk::DescriptorBufferInfo {
         vk::DescriptorBufferInfo::default()
             .buffer(self.buffers[frame_index].handle())

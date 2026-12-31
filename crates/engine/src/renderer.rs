@@ -199,22 +199,15 @@ impl Renderer {
         desc: MaterialDesc,
     ) -> std::result::Result<MaterialId, RenderError> {
         self.reclaim_completed_slots()?;
-        let MaterialDesc {
-            program,
-            base_color,
-            base_color_factor,
-            sampler,
-        } = desc;
-        self.scene
-            .create_material(&self.base, program, base_color, base_color_factor, sampler)
+        self.scene.create_material(&self.base, desc)
     }
 
     pub fn create_object(
         &mut self,
         desc: ObjectDesc,
     ) -> std::result::Result<ObjectId, RenderError> {
-        self.reclaim_completed_slots()?;
-        self.scene.create_object(&self.base, desc)
+        self.frame.ensure_usable()?;
+        self.scene.create_object(desc)
     }
 
     pub fn set_object_transform(
@@ -256,16 +249,16 @@ impl Renderer {
 
     /// Synchronizes CPU scene nodes with their GPU objects in scene order.
     ///
-    /// Transform changes update existing objects in place, and removed nodes are retired through
-    /// the normal deferred-destruction path. Mesh and material assignments are fixed for a node's
+    /// Transform changes update existing objects in place, and removed nodes are destroyed
+    /// immediately because objects own no GPU resources. Mesh and material assignments are fixed for a node's
     /// lifetime; remove and re-add a node to change them. Objects created directly with
     /// [`Renderer::create_object`] are not managed by this method. Direct objects keep their
     /// relative slot order, but their order relative to scene-bound objects is history-dependent
     /// when slots are reused; use one creation path consistently when mixed ordering matters.
     ///
     /// Only one CPU scene is tracked at a time. Synchronizing a different scene processes
-    /// removals first, so old scene objects can be retired even if a later upsert fails. Dropping
-    /// a [`Scene`] does not itself retire GPU objects; synchronize an empty scene when desired.
+    /// removals first, so old scene objects can be destroyed even if a later upsert fails. Dropping
+    /// a [`Scene`] does not itself destroy its objects; synchronize an empty scene when desired.
     ///
     /// Removals are processed before upserts; upserts follow scene order. The first failed upsert
     /// stops later upserts. Completed changes are retained and a later call can retry, but a
@@ -277,7 +270,7 @@ impl Renderer {
         // Reclaiming old slots is not a prerequisite for applying scene changes. Match the
         // suspended render path so temporary reclamation failures remain retryable.
         self.reclaim_if_possible()?;
-        self.scene.sync_scene(&self.base, scene)
+        self.scene.sync_scene(scene)
     }
 
     pub fn render(&mut self, camera: &Camera) -> std::result::Result<FrameStatus, RenderError> {

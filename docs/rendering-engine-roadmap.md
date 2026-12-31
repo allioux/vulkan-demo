@@ -229,7 +229,6 @@ the model format. Skeletal animation is a separate later milestone.
 Profile before optimizing. Add only the capabilities justified by the map:
 
 - Mesh batching or instancing.
-- Per-material descriptor sets instead of per-object pools where beneficial.
 - Visibility and frustum culling after winding and bounds are reliable.
 - Scene hierarchy and revision-based dirty tracking.
 - Resource streaming and reload support.
