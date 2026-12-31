@@ -1,5 +1,7 @@
 # Engine
 
+A Vulkan 1.4 rendering engine in Rust, with a demo that flies through a map.
+
 ![Flying through the reactor map with painted surfaces.](/images/reactor.webp)
 
 ## Play
