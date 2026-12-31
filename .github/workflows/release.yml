@@ -1,0 +1,175 @@
+# Builds the game and its launcher. A `v*` tag also publishes them as a release,
+# which every installed launcher then downloads. `launcher` expects these names.
+name: Packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  RUST_VERSION: "1.101.0"
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    # The oldest supported system decides which C library the game needs.
+    container: ubuntu:22.04
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates \
+            cmake curl git git-lfs libasound2-dev libvulkan-dev ninja-build pkg-config python3 zip
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - name: Build
+        run: |
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          cargo build --release --locked -p viewer -p launcher
+      - name: Package
+        run: |
+          mkdir -p dist/viewer
+          cp target/release/viewer packaging/README.txt dist/viewer/
+          cp -r crates/viewer/assets dist/viewer/
+          cp target/release/launcher dist/play
+          strip dist/viewer/viewer dist/play
+          (cd dist && zip -r ../viewer-linux-x86_64.zip viewer)
+          # Unlike a bare download, an archive keeps the file executable.
+          tar -C dist -czf Play-Linux.tar.gz play
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            viewer-linux-x86_64.zip
+            Play-Linux.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - name: Build
+        run: |
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          # Graphics drivers install vulkan-1.dll. Linking only needs its one entry point.
+          mkdir -p target/vulkan
+          printf 'LIBRARY vulkan-1.dll\nEXPORTS\n  vkGetInstanceProcAddr\n' > target/vulkan/vulkan-1.def
+          "/c/Program Files/LLVM/bin/llvm-lib.exe" -def:target/vulkan/vulkan-1.def \
+            -machine:x64 -out:target/vulkan/vulkan-1.lib
+          # A static C runtime spares players the Visual C++ redistributable.
+          export RUSTFLAGS="-C target-feature=+crt-static -L native=$(cygpath -m "$PWD/target/vulkan")"
+          cargo "+$RUST_VERSION" build --release --locked -p viewer -p launcher --target x86_64-pc-windows-msvc
+      - name: Package
+        run: |
+          mkdir -p dist/viewer
+          cp target/x86_64-pc-windows-msvc/release/viewer.exe packaging/README.txt dist/viewer/
+          cp -r crates/viewer/assets dist/viewer/
+          cp target/x86_64-pc-windows-msvc/release/launcher.exe Play-Windows.exe
+          cd dist && 7z a ../viewer-windows-x86_64.zip viewer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            viewer-windows-x86_64.zip
+            Play-Windows.exe
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      MOLTENVK: https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+      MOLTENVK_SHA256: f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - name: Build
+        run: |
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          command -v ninja || brew install ninja
+          rustup toolchain install "$RUST_VERSION" --profile minimal \
+            --target aarch64-apple-darwin,x86_64-apple-darwin
+          # macOS has no Vulkan, so the game links to MoltenVK and ships it.
+          mkdir -p target/vulkan
+          curl -sSfL "$MOLTENVK" -o target/vulkan/moltenvk.tar
+          echo "$MOLTENVK_SHA256  target/vulkan/moltenvk.tar" | shasum -a 256 -c -
+          tar -C target/vulkan -xf target/vulkan/moltenvk.tar
+          cp target/vulkan/MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib \
+            target/vulkan/libvulkan.dylib
+          export RUSTFLAGS="-L native=$PWD/target/vulkan -C link-arg=-Wl,-rpath,@executable_path/../Frameworks"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo "+$RUST_VERSION" build --release --locked -p viewer -p launcher --target "$target"
+          done
+      - name: Package
+        run: |
+          contents=dist/viewer/Viewer.app/Contents
+          mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
+          lipo -create -output "$contents/MacOS/viewer" target/*-apple-darwin/release/viewer
+          cp packaging/macos/Info.plist "$contents/"
+          cp -R crates/viewer/assets "$contents/Resources/"
+          cp target/vulkan/libvulkan.dylib "$contents/Frameworks/libMoltenVK.dylib"
+          cp target/vulkan/MoltenVK/LICENSE "$contents/Resources/MoltenVK-LICENSE.txt"
+          cp packaging/README.txt dist/viewer/
+          otool -L "$contents/MacOS/viewer"
+          otool -L "$contents/MacOS/viewer" | grep -q "@rpath/libMoltenVK.dylib"
+          codesign --force --deep --sign - dist/viewer/Viewer.app
+          codesign --verify --deep --strict dist/viewer/Viewer.app
+          ditto -c -k --keepParent dist/viewer viewer-macos.zip
+          contents=dist/Play.app/Contents
+          mkdir -p "$contents/MacOS"
+          lipo -create -output "$contents/MacOS/launcher" target/*-apple-darwin/release/launcher
+          cp packaging/macos/Launcher.plist "$contents/Info.plist"
+          codesign --force --sign - dist/Play.app
+          codesign --verify --strict dist/Play.app
+          ditto -c -k --keepParent dist/Play.app Play-macOS.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: |
+            viewer-macos.zip
+            Play-macOS.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Download the file for your system and open it. It installs the game, keeps
+          it up to date, and starts it.
+
+          - **Windows:** `Play-Windows.exe`. If Windows shows a warning, choose
+            **More info**, then **Run anyway**.
+          - **macOS 12 or later:** `Play-macOS.zip`. macOS blocks it the first time:
+            open **System Settings > Privacy & Security** and choose **Open Anyway**.
+          - **Linux:** `Play-Linux.tar.gz`. Extract it and run `./play`.
+
+          Windows and Linux need a graphics driver that supports Vulkan 1.4.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" viewer-* Play-* --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md

@@ -23,6 +23,10 @@ engine.workspace = true
 gltf.workspace = true
 winit.workspace = true
 
+# Linux players see errors in the terminal, so it does not need message windows.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd.workspace = true
+
 [build-dependencies]
 shaderc.workspace = true
 thiserror.workspace = true

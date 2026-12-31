@@ -1,3 +1,7 @@
+// Players start the packaged game without a terminal.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod assets;
 mod audio;
 mod camera_controller;
 mod cli;
@@ -7,7 +11,7 @@ mod retry;
 mod stats;
 mod viewer;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -57,7 +61,7 @@ fn start_audio(sounds: &[gltf::MapSound], camera: &engine::Camera) -> Option<Aud
     if sounds.is_empty() {
         return None;
     }
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sounds");
+    let directory = assets::directory().join("sounds");
     match Audio::new(sounds, &directory, camera) {
         Ok(audio) => Some(audio),
         Err(error) => {
@@ -510,7 +514,20 @@ impl ApplicationHandler for Application {
 }
 
 fn main() -> Result<()> {
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let result = run();
+    #[cfg(all(not(debug_assertions), any(windows, target_os = "macos")))]
+    if let Err(error) = &result {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("The game cannot run")
+            .set_description(format!("{error:#}"))
+            .show();
+    }
+    result
+}
+
+fn run() -> Result<()> {
+    let assets = assets::directory();
     let map_path = match cli::parse(std::env::args_os().skip(1), &assets)? {
         cli::Command::Help => {
             println!("{}", cli::USAGE);

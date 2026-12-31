@@ -5,6 +5,23 @@ viewer.
 
 ![Flying through the reactor map with painted surfaces.](/images/reactor.webp)
 
+## Play without building
+
+Download the launcher from the
+[latest release](https://github.com/allioux/vulkan-playground/releases/latest):
+`Play-Windows.exe`, `Play-macOS.zip`, or `Play-Linux.tar.gz`. It installs the
+game, updates it at every start, and works offline afterwards.
+
+## Publish a version
+
+Push a tag that starts with `v`. GitHub Actions then builds the game and the
+launcher for each system and publishes them, unless one of the builds fails.
+
+```sh
+git tag v0.0.1
+git push origin v0.0.1
+```
+
 ## Requirements
 
 - A Rust toolchain, crates.io access, and GitHub SSH access for pinned Git
