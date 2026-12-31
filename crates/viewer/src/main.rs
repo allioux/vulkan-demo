@@ -281,6 +281,11 @@ impl Application {
         }
         viewer.controller.update(delta);
         renderer.sync_scene(viewer.scene())?;
+        // On Wayland, this delays the next redraw until the compositor wants a new frame.
+        // Other platforms ignore it.
+        if let Some(window) = &self.window {
+            window.pre_present_notify();
+        }
         renderer.render(&viewer.controller.camera())
     }
 
