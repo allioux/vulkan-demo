@@ -22,7 +22,7 @@ use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, W
 use winit::event_loop::ActiveEventLoop;
 use winit::event_loop::{ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
-use winit::window::{CursorGrabMode, Window};
+use winit::window::{CursorGrabMode, Theme, Window};
 
 use engine::{FrameStatus, RenderError, Renderer, ShaderInterface};
 
@@ -355,6 +355,7 @@ impl ApplicationHandler for Application {
 
         let window_attributes = winit::window::Window::default_attributes()
             .with_title("Viewer")
+            .with_theme(Some(Theme::Dark))
             .with_inner_size(LogicalSize {
                 width: 1024,
                 height: 768,

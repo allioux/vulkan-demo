@@ -27,7 +27,7 @@ pub(crate) struct Gui {
 
 impl Gui {
     pub(crate) fn new(window: &Window) -> Self {
-        let context = egui::Context::default();
+        let context = dark_context();
         let input = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -120,6 +120,13 @@ impl Gui {
     }
 }
 
+/// The interface is designed for a dark theme, so it ignores the system's preference.
+fn dark_context() -> egui::Context {
+    let context = egui::Context::default();
+    context.set_theme(egui::Theme::Dark);
+    context
+}
+
 fn apply_delta(image: &mut ColorImage, delta: &ImageDelta) {
     let ImageData::Color(patch) = &delta.image;
     let Some([left, top]) = delta.pos else {
@@ -179,6 +186,23 @@ mod tests {
     use egui::TextureOptions;
 
     use super::*;
+
+    #[test]
+    fn a_light_system_theme_keeps_the_interface_dark() {
+        let dark_mode = |context: egui::Context| {
+            let input = egui::RawInput {
+                system_theme: Some(egui::Theme::Light),
+                ..Default::default()
+            };
+            let mut dark = None;
+            context
+                .run_ui(input, |ui| dark = Some(ui.visuals().dark_mode))
+                .drop_without_applying_deltas();
+            dark
+        };
+        assert_eq!(dark_mode(egui::Context::default()), Some(false));
+        assert_eq!(dark_mode(dark_context()), Some(true));
+    }
 
     #[test]
     fn partial_updates_only_change_their_rectangle() {
