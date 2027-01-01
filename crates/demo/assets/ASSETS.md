@@ -16,7 +16,10 @@ and `TANGENT` attributes. It lists the lamps used by the bake as
 `KHR_lights_punctual`. Their intensities are Blender watts, not candela, and
 area lamps are approximated by wide spots, so expect to rescale them. Its lamps
 and screens also have a base color, so they stay visible without emissive
-support. Expect shimmering until the renderer supports mipmaps.
+support.
+
+Clamped texture samplers stop at mip level 1 to avoid blending atlas islands.
+Extreme minification can still shimmer on those surfaces.
 
 The maps also place their sounds, as nodes with these custom properties:
 

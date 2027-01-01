@@ -151,10 +151,11 @@ runtime-tested. Lavapipe was not run.
 that exposes axis, scale, winding, and UV mistakes. Invalid inputs produce
 actionable errors, and `engine-test` remains independent of parser dependencies.
 
-Only textures referenced by `baseColorTexture` are imported. The subset accepts
-8-bit luma, RGB, and RGBA images, plus nearest/linear non-mipmapped sampling
-with matching repeat or clamp-to-edge wrap modes. COLOR_0, skinning, morph
-targets, MASK/BLEND, and required extensions are rejected explicitly. Asset
+At this milestone, only textures referenced by `baseColorTexture` were imported.
+The subset accepted 8-bit luma, RGB, and RGBA images, plus nearest/linear
+non-mipmapped sampling with matching repeat or clamp-to-edge wrap modes.
+COLOR_0, skinning, morph targets, MASK/BLEND, and required extensions were
+rejected explicitly. Asset
 provenance is recorded in
 [`crates/demo/assets/ASSETS.md`](../crates/demo/assets/ASSETS.md).
 
@@ -180,7 +181,8 @@ macOS/KosmicKrisp were not runtime-tested. Lavapipe was not run.
 
 ### R3 — Rendering essentials and import performance
 
-- Add CPU-generated mipmaps compatible with both existing upload paths.
+- Add GPU-generated mipmaps using staged uploads, with sampler filter/LOD
+  control and atlas-aware limits.
 - Verify sRGB texture and swapchain handling, including format fallback.
 - Reject unsupported address modes explicitly; add variants only when needed.
 - Measure mesh-upload and scene-construction costs on a real map. Batch upload

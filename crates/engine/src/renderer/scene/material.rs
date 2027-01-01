@@ -66,7 +66,8 @@ fn create_sampler(base: &Base, sampler: SamplerDesc, level_count: u32) -> Result
         base.instance
             .get_physical_device_properties(base.device_data.physical_device)
     };
-    let (mipmap_mode, max_lod) = mipmap_settings(sampler.mipmap_filter, level_count);
+    let (mipmap_mode, max_lod) =
+        mipmap_settings(sampler.mipmap_filter, level_count, sampler.max_mip_level);
     let sampler_info = vk::SamplerCreateInfo::default()
         .mag_filter(filter(sampler.mag_filter))
         .min_filter(filter(sampler.min_filter))
@@ -148,15 +149,21 @@ fn create_descriptor_sets(
     Ok((descriptor_pool, descriptor_sets))
 }
 
-fn mipmap_settings(filter: Option<Filter>, level_count: u32) -> (vk::SamplerMipmapMode, f32) {
+fn mipmap_settings(
+    filter: Option<Filter>,
+    level_count: u32,
+    max_mip_level: Option<u32>,
+) -> (vk::SamplerMipmapMode, f32) {
     match filter {
+        Some(filter) if level_count <= 1 => (mipmap_mode(filter), 0.25),
         Some(filter) => {
-            let max_lod = if level_count > 1 {
-                (level_count - 1) as f32
+            let available = level_count - 1;
+            let max_level = max_mip_level.map_or(available, |limit| limit.min(available));
+            if max_level == 0 {
+                (vk::SamplerMipmapMode::NEAREST, 0.25)
             } else {
-                0.25
-            };
-            (mipmap_mode(filter), max_lod)
+                (mipmap_mode(filter), max_level as f32)
+            }
         }
         // A positive max LOD keeps minification active. NEAREST mip selection
         // at 0.25 still uses only level zero, like a non-mipmapped GL filter.
@@ -194,7 +201,7 @@ mod tests {
     #[test]
     fn non_mipmapped_sampling_stays_on_the_base_level() {
         assert_eq!(
-            mipmap_settings(None, 8),
+            mipmap_settings(None, 8, None),
             (vk::SamplerMipmapMode::NEAREST, 0.25)
         );
     }
@@ -202,11 +209,11 @@ mod tests {
     #[test]
     fn mipmapped_sampling_uses_the_available_chain() {
         assert_eq!(
-            mipmap_settings(Some(Filter::Linear), 4),
+            mipmap_settings(Some(Filter::Linear), 4, None),
             (vk::SamplerMipmapMode::LINEAR, 3.0)
         );
         assert_eq!(
-            mipmap_settings(Some(Filter::Nearest), 4),
+            mipmap_settings(Some(Filter::Nearest), 4, None),
             (vk::SamplerMipmapMode::NEAREST, 3.0)
         );
     }
@@ -214,8 +221,24 @@ mod tests {
     #[test]
     fn single_level_textures_keep_minification_active() {
         assert_eq!(
-            mipmap_settings(Some(Filter::Linear), 1),
+            mipmap_settings(Some(Filter::Linear), 1, None),
             (vk::SamplerMipmapMode::LINEAR, 0.25)
+        );
+    }
+
+    #[test]
+    fn mip_level_cap_limits_atlas_sampling() {
+        assert_eq!(
+            mipmap_settings(Some(Filter::Linear), 13, Some(1)),
+            (vk::SamplerMipmapMode::LINEAR, 1.0)
+        );
+        assert_eq!(
+            mipmap_settings(Some(Filter::Linear), 13, Some(0)),
+            (vk::SamplerMipmapMode::NEAREST, 0.25)
+        );
+        assert_eq!(
+            mipmap_settings(Some(Filter::Linear), 2, Some(12)),
+            (vk::SamplerMipmapMode::LINEAR, 1.0)
         );
     }
 }

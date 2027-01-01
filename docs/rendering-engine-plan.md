@@ -6,8 +6,8 @@ Turn this project into a reusable rendering engine library, with `engine-test` a
 small Viking-room smoke test and `demo` as a free-camera glTF map demo.
 
 The refactor should preserve the working Vulkan 1.4 renderer, including Linux
-and macOS support, batched texture uploads, host-image-copy support with staging
-fallback, resize handling, and validation-clean shutdown.
+and macOS support, batched staged texture uploads, resize handling, and
+validation-clean shutdown.
 
 ## Current state
 
@@ -936,8 +936,8 @@ git diff --check
 Also perform runtime validation appropriate to the changes:
 
 - Render, resize, and close cleanly on Linux.
-- Exercise both host-image-copy and staging-fallback paths when upload code
-  changes.
+- Exercise staged uploads with single-level and mipmapped textures when upload
+  code changes.
 - Retest on Apple silicon with macOS 26+, a current Vulkan SDK, and KosmicKrisp.
 - Check Vulkan validation and VMA leak reports during normal and failure-path
   shutdown.

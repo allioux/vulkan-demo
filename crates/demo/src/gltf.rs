@@ -264,15 +264,13 @@ fn convert_image(image: &ImageData, texture: usize) -> Result<TextureData> {
 }
 
 fn import_sampler(sampler: &Sampler<'_>, texture: usize) -> Result<SamplerDesc> {
-    let min_filter = match sampler.min_filter() {
-        None | Some(MinFilter::Linear) => Filter::Linear,
-        Some(MinFilter::Nearest) => Filter::Nearest,
-        Some(filter) => {
-            return Err(ImportError::SamplerMode {
-                texture,
-                reason: format!("min filter {filter:?} requires mipmaps"),
-            });
-        }
+    let (min_filter, mipmap_filter) = match sampler.min_filter() {
+        None | Some(MinFilter::Linear) => (Filter::Linear, None),
+        Some(MinFilter::Nearest) => (Filter::Nearest, None),
+        Some(MinFilter::NearestMipmapNearest) => (Filter::Nearest, Some(Filter::Nearest)),
+        Some(MinFilter::LinearMipmapNearest) => (Filter::Linear, Some(Filter::Nearest)),
+        Some(MinFilter::NearestMipmapLinear) => (Filter::Nearest, Some(Filter::Linear)),
+        Some(MinFilter::LinearMipmapLinear) => (Filter::Linear, Some(Filter::Linear)),
     };
     let mag_filter = match sampler.mag_filter() {
         None | Some(MagFilter::Linear) => Filter::Linear,
@@ -294,13 +292,42 @@ fn import_sampler(sampler: &Sampler<'_>, texture: usize) -> Result<SamplerDesc> 
             });
         }
     };
+    let max_mip_level = sampler_max_mip_level(sampler, texture)?;
     Ok(SamplerDesc {
         min_filter,
         mag_filter,
         address_mode,
         anisotropy: false,
-        mipmap_filter: None,
+        mipmap_filter,
+        max_mip_level,
     })
+}
+
+fn sampler_max_mip_level(sampler: &Sampler<'_>, texture: usize) -> Result<Option<u32>> {
+    let Some(extras) = sampler.extras() else {
+        return Ok(None);
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(extras.get()).map_err(|error| ImportError::SamplerMode {
+            texture,
+            reason: format!("invalid sampler extras: {error}"),
+        })?;
+    let Some(value) = value.get("maxMipLevel") else {
+        return Ok(None);
+    };
+    let invalid = || ImportError::SamplerMode {
+        texture,
+        reason: "maxMipLevel must be a non-negative 32-bit integer".to_owned(),
+    };
+    let level = match value.as_u64() {
+        Some(level) => level,
+        None => return Err(invalid()),
+    };
+    let level = match u32::try_from(level) {
+        Ok(level) => level,
+        Err(_) => return Err(invalid()),
+    };
+    Ok(Some(level))
 }
 
 fn import_materials(

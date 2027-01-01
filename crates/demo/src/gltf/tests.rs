@@ -187,6 +187,7 @@ fn loads_asymmetric_map_and_default_resources() {
     assert_eq!(floor.base_color_texture, 1);
     assert_eq!(floor.sampler.min_filter, Filter::Nearest);
     assert_eq!(floor.sampler.mag_filter, Filter::Nearest);
+    assert_eq!(floor.sampler.mipmap_filter, None);
     assert_eq!(floor.sampler.address_mode, AddressMode::Repeat);
     assert!(!floor.sampler.anisotropy);
     assert_eq!(map.materials[2].base_color_factor, [0.25, 0.45, 0.8, 1.0]);
@@ -237,8 +238,31 @@ fn loads_reactor_maps_with_matching_geometry() {
     assert_eq!(reactor.position, [0.0, 17.0, 4.0]);
     assert_eq!(reactor.range, Some((4.0, 40.0)));
     assert!(tiled.materials.iter().any(|material| {
-        material.base_color_texture != 0 && material.sampler.address_mode == AddressMode::Repeat
+        material.base_color_texture != 0
+            && material.sampler.address_mode == AddressMode::Repeat
+            && material.sampler.max_mip_level.is_none()
     }));
+    for map in [&lit, &tiled] {
+        let mut textured_count = 0;
+        let mut clamped_count = 0;
+        for material in &map.materials {
+            if material.base_color_texture == 0 {
+                continue;
+            }
+            textured_count += 1;
+            assert_eq!(material.sampler.min_filter, Filter::Linear);
+            assert_eq!(material.sampler.mipmap_filter, Some(Filter::Linear));
+            match material.sampler.address_mode {
+                AddressMode::ClampToEdge => {
+                    clamped_count += 1;
+                    assert_eq!(material.sampler.max_mip_level, Some(1));
+                }
+                AddressMode::Repeat => assert_eq!(material.sampler.max_mip_level, None),
+            }
+        }
+        assert!(textured_count > 0);
+        assert!(clamped_count > 0);
+    }
 }
 
 #[test]
@@ -376,6 +400,13 @@ fn textured_asset() -> (Value, Vec<u8>, Vec<ImageData>) {
     (document, binary, vec![image])
 }
 
+fn imported_sampler(document: Value) -> Result<SamplerDesc> {
+    let bytes = serde_json::to_vec(&document).unwrap();
+    let gltf = gltf::Gltf::from_slice_without_validation(&bytes).unwrap();
+    let texture = gltf.document.textures().next().unwrap();
+    import_sampler(&texture.sampler(), 0)
+}
+
 #[test]
 fn generates_indices_for_an_unindexed_primitive() {
     let (mut document, binary) = base_asset();
@@ -472,13 +503,6 @@ fn rejects_unsupported_materials_and_texture_interfaces() {
 #[test]
 fn rejects_unsupported_sampler_and_image_formats() {
     let (mut document, binary, images) = textured_asset();
-    document["samplers"][0]["minFilter"] = json!(9987);
-    assert!(matches!(
-        import_json(document, binary, images),
-        Err(ImportError::SamplerMode { .. })
-    ));
-
-    let (mut document, binary, images) = textured_asset();
     document["samplers"][0]["wrapS"] = json!(33648);
     assert!(matches!(
         import_json(document, binary, images),
@@ -495,6 +519,76 @@ fn rejects_unsupported_sampler_and_image_formats() {
             format: ImageFormat::R16,
         })
     ));
+}
+
+#[test]
+fn imports_every_minification_filter_mode() {
+    let (document, _, _) = textured_asset();
+    let sampler = imported_sampler(document).unwrap();
+    assert_eq!(sampler.min_filter, Filter::Linear);
+    assert_eq!(sampler.mipmap_filter, None);
+    assert_eq!(sampler.max_mip_level, None);
+
+    let (mut document, _, _) = textured_asset();
+    document["samplers"][0]["minFilter"] = json!(9987);
+    document["samplers"][0]["extras"] = json!({"maxMipLevel": 1});
+    let sampler = imported_sampler(document).unwrap();
+    assert_eq!(sampler.mipmap_filter, Some(Filter::Linear));
+    assert_eq!(sampler.max_mip_level, Some(1));
+
+    let cases = [
+        (9728, Filter::Nearest, None),
+        (9729, Filter::Linear, None),
+        (9984, Filter::Nearest, Some(Filter::Nearest)),
+        (9985, Filter::Linear, Some(Filter::Nearest)),
+        (9986, Filter::Nearest, Some(Filter::Linear)),
+        (9987, Filter::Linear, Some(Filter::Linear)),
+    ];
+    for (value, min_filter, mipmap_filter) in cases {
+        let (mut document, _, _) = textured_asset();
+        document["samplers"][0]["minFilter"] = json!(value);
+        let sampler = imported_sampler(document).unwrap();
+        assert_eq!(sampler.min_filter, min_filter, "minFilter {value}");
+        assert_eq!(sampler.mipmap_filter, mipmap_filter, "minFilter {value}");
+    }
+}
+
+#[test]
+fn ignores_unrelated_sampler_extras() {
+    for extras in [
+        json!(null),
+        json!("note"),
+        json!(42),
+        json!([]),
+        json!({"unrelated": true}),
+    ] {
+        let (mut document, _, _) = textured_asset();
+        document["samplers"][0]["extras"] = extras;
+        let sampler = imported_sampler(document).unwrap();
+        assert_eq!(sampler.max_mip_level, None);
+    }
+
+    let (mut document, _, _) = textured_asset();
+    document["samplers"][0]["extras"] = json!({"maxMipLevel": 0});
+    let sampler = imported_sampler(document).unwrap();
+    assert_eq!(sampler.max_mip_level, Some(0));
+}
+
+#[test]
+fn rejects_invalid_sampler_mip_level_caps() {
+    for extras in [
+        json!({"maxMipLevel": -1}),
+        json!({"maxMipLevel": 1.5}),
+        json!({"maxMipLevel": "1"}),
+        json!({"maxMipLevel": 4294967296u64}),
+    ] {
+        let (mut document, _, _) = textured_asset();
+        document["samplers"][0]["extras"] = extras;
+        assert!(matches!(
+            imported_sampler(document),
+            Err(ImportError::SamplerMode { texture: 0, .. })
+        ));
+    }
 }
 
 #[test]
@@ -528,6 +622,7 @@ fn imports_only_used_textures_and_preserves_filter_modes() {
     assert_eq!(indices, vec![0, 1]);
     assert_eq!(samplers[1].min_filter, Filter::Linear);
     assert_eq!(samplers[1].mag_filter, Filter::Nearest);
+    assert_eq!(samplers[1].mipmap_filter, None);
 }
 
 #[test]

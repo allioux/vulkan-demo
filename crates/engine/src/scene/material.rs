@@ -20,6 +20,8 @@ pub struct SamplerDesc {
     pub anisotropy: bool,
     /// Filter used between mip levels, or `None` to sample only the base level.
     pub mipmap_filter: Option<Filter>,
+    /// Highest mip level that may be sampled, or `None` for the texture's full chain.
+    pub max_mip_level: Option<u32>,
 }
 
 impl Default for SamplerDesc {
@@ -30,6 +32,7 @@ impl Default for SamplerDesc {
             address_mode: AddressMode::Repeat,
             anisotropy: true,
             mipmap_filter: None,
+            max_mip_level: None,
         }
     }
 }
@@ -57,6 +60,7 @@ mod tests {
                 address_mode: AddressMode::Repeat,
                 anisotropy: true,
                 mipmap_filter: None,
+                max_mip_level: None,
             }
         );
     }

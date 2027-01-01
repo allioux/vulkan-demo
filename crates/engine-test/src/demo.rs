@@ -2,9 +2,9 @@ use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
 
 use engine::{
-    Camera, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, RenderError,
-    Renderer, RendererConfig, SamplerDesc, Scene, ShaderInterface, ShaderProgramId, ShaderSet,
-    ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
+    Camera, Filter, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc,
+    RenderError, Renderer, RendererConfig, SamplerDesc, Scene, ShaderInterface, ShaderProgramId,
+    ShaderSet, ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
 };
 use eyre::{Result as EyreResult, eyre};
 use image::ImageReader;
@@ -90,13 +90,20 @@ pub(crate) fn create_object_descs(
         program,
         base_color: room_texture,
         base_color_factor: [1.0; 4],
-        sampler: SamplerDesc::default(),
+        sampler: SamplerDesc {
+            mipmap_filter: Some(Filter::Linear),
+            ..SamplerDesc::default()
+        },
     })?;
     let checker_material = renderer.create_material(MaterialDesc {
         program,
         base_color: checker_texture,
         base_color_factor: [1.0; 4],
-        sampler: SamplerDesc::default(),
+        sampler: SamplerDesc {
+            mipmap_filter: Some(Filter::Linear),
+            max_mip_level: Some(1),
+            ..SamplerDesc::default()
+        },
     })?;
 
     let room = ObjectDesc {
@@ -474,10 +481,13 @@ fn temporary_mesh() -> MeshData {
 }
 
 fn checker_texture() -> TextureData {
+    const WIDTH: u32 = 13;
+    const HEIGHT: u32 = 5;
+
     let mut pixels = Vec::new();
-    for y in 0..64u32 {
-        for x in 0..64u32 {
-            let color: [u8; 4] = if (x / 8 + y / 8) % 2 == 0 {
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let color: [u8; 4] = if (x / 2 + y / 2) % 2 == 0 {
                 [240, 240, 240, 255]
             } else {
                 [32, 64, 128, 255]
@@ -486,8 +496,8 @@ fn checker_texture() -> TextureData {
         }
     }
     TextureData {
-        width: 64,
-        height: 64,
+        width: WIDTH,
+        height: HEIGHT,
         format: TextureFormat::Rgba8Srgb,
         pixels,
     }
@@ -526,8 +536,8 @@ mod tests {
     #[test]
     fn checker_texture_has_packed_rgba_data() {
         let texture = checker_texture();
-        assert_eq!(texture.width, 64);
-        assert_eq!(texture.height, 64);
-        assert_eq!(texture.pixels.len(), 64 * 64 * 4);
+        assert_eq!(texture.width, 13);
+        assert_eq!(texture.height, 5);
+        assert_eq!(texture.pixels.len(), 13 * 5 * 4);
     }
 }

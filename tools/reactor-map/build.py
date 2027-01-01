@@ -719,8 +719,12 @@ class Glb:
             "extensionsUsed": ["KHR_materials_unlit"], "scene": 0,
             "scenes": [{"nodes": []}], "nodes": [], "meshes": [],
             "materials": [], "textures": [], "images": [],
-            "samplers": [{"magFilter": 9729, "minFilter": 9729,
-                          "wrapS": w, "wrapT": w} for w in (33071, 10497)]}
+            # Clamped atlases have padding for levels 0 and 1 only.
+            "samplers": [
+                {"magFilter": 9729, "minFilter": 9987, "wrapS": 33071,
+                 "wrapT": 33071, "extras": {"maxMipLevel": 1}},
+                {"magFilter": 9729, "minFilter": 9987, "wrapS": 10497,
+                 "wrapT": 10497}]}
 
     def view(self, data, target=None):
         self.blob.extend(b"\0" * (-len(self.blob) % 4))
