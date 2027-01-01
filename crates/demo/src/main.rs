@@ -419,7 +419,7 @@ impl ApplicationHandler for Application {
         }
 
         let window_attributes = winit::window::Window::default_attributes()
-            .with_title("Demo")
+            .with_title("Dream Garden")
             .with_theme(Some(Theme::Dark))
             .with_inner_size(LogicalSize {
                 width: 1024,
