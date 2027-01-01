@@ -140,6 +140,10 @@ impl Application {
                 "  device extensions: {}",
                 joined_or_none(&device_info.extensions)
             );
+            println!(
+                "  MSAA sample count: {}",
+                renderer.stats().msaa_sample_count
+            );
             println!("Vulkan instance:");
             println!("  version: {}", instance_info.instance_version);
             println!(

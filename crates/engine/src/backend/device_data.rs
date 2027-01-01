@@ -24,6 +24,7 @@ pub struct DeviceData {
     properties: vk::PhysicalDeviceProperties,
     texture_declarations: HashMap<TextureFormat, bool>,
     depth_format: vk::Format,
+    framebuffer_sample_count: vk::SampleCountFlags,
     pub queue_family_index: u32,
     pub surface_extent: vk::Extent2D,
     pub surface_format_khr: vk::SurfaceFormatKHR,
@@ -143,6 +144,27 @@ fn query_format_features(
     properties3.optimal_tiling_features
 }
 
+fn query_image_format_sample_counts(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    format: vk::Format,
+    usage: vk::ImageUsageFlags,
+) -> Result<vk::SampleCountFlags> {
+    unsafe {
+        instance
+            .get_physical_device_image_format_properties(
+                physical_device,
+                format,
+                vk::ImageType::TYPE_2D,
+                vk::ImageTiling::OPTIMAL,
+                usage,
+                vk::ImageCreateFlags::empty(),
+            )
+            .map(|properties| properties.sample_counts)
+            .map_vk(RenderError::GetImageFormatProperties)
+    }
+}
+
 /// Validates exactly the declared capabilities and retains their declarations.
 fn validate_texture_requirements(
     requirements: &RendererRequirements,
@@ -199,6 +221,38 @@ impl DeviceData {
             })
             .ok_or(RenderError::NoSupportedFormat)?;
 
+            let surface_formats = surface_data
+                .surface_extension
+                .get_physical_device_surface_formats(physical_device, surface_data.surface)
+                .map_vk(RenderError::GetSurfaceFormats)?;
+            let default_format = *surface_formats
+                .first()
+                .ok_or(RenderError::NoSurfaceFormats)?;
+            let surface_format_khr = surface_formats
+                .iter()
+                .find(|surface_format| {
+                    surface_format.format == vk::Format::B8G8R8A8_SRGB
+                        && surface_format.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+                })
+                .copied()
+                .unwrap_or(default_format);
+
+            let color_sample_counts = query_image_format_sample_counts(
+                instance.as_ref(),
+                physical_device,
+                surface_format_khr.format,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            )?;
+            let depth_sample_counts = query_image_format_sample_counts(
+                instance.as_ref(),
+                physical_device,
+                depth_format,
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            )?;
+            let framebuffer_sample_count =
+                capabilities::highest_common_sample_count(color_sample_counts, depth_sample_counts)
+                    .ok_or(RenderError::NoSupportedSampleCount)?;
+
             let mut enabled_extension_names = vec![khr::swapchain::NAME.as_ptr()];
             if portability_subset {
                 enabled_extension_names.push(PORTABILITY_SUBSET_NAME.as_ptr());
@@ -241,24 +295,6 @@ impl DeviceData {
                 .map_vk(RenderError::CreateAllocator)?;
             let allocator = Allocator::new(allocator, &device);
 
-            let surface_formats = surface_data
-                .surface_extension
-                .get_physical_device_surface_formats(physical_device, surface_data.surface)
-                .map_vk(RenderError::GetSurfaceFormats)?;
-
-            let default_format = *surface_formats
-                .first()
-                .ok_or(RenderError::NoSurfaceFormats)?;
-
-            let surface_format_khr = surface_formats
-                .iter()
-                .find(|surface_format| {
-                    surface_format.format == vk::Format::B8G8R8A8_SRGB
-                        && surface_format.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
-                })
-                .copied()
-                .unwrap_or(default_format);
-
             let surface_capabilities = surface_data
                 .surface_extension
                 .get_physical_device_surface_capabilities(physical_device, surface_data.surface)
@@ -275,6 +311,7 @@ impl DeviceData {
                 properties,
                 texture_declarations,
                 depth_format,
+                framebuffer_sample_count,
                 queue_family_index,
                 surface_extent,
                 surface_format_khr,
@@ -295,6 +332,10 @@ impl DeviceData {
 
     pub(crate) fn depth_format(&self) -> vk::Format {
         self.depth_format
+    }
+
+    pub(crate) fn framebuffer_sample_count(&self) -> vk::SampleCountFlags {
+        self.framebuffer_sample_count
     }
 
     /// Returns `None` when the driver does not report memory budgets.

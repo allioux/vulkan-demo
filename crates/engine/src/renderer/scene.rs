@@ -332,7 +332,8 @@ impl GpuScene {
             .collect()
     }
 
-    /// Records the engine's single forward pass into an acquired swapchain image.
+    /// Records the engine's single forward pass, resolving into the acquired
+    /// swapchain image when multisampling is active.
     pub(crate) fn record_forward_pass(
         &self,
         base: &Base,

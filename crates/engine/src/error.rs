@@ -170,6 +170,10 @@ pub enum RenderError {
     NoSurfaceFormats,
     #[error("Failed to get Vulkan surface capabilities: {0}")]
     GetSurfaceCapabilities(#[source] VulkanError),
+    #[error("Failed to get Vulkan image format properties: {0}")]
+    GetImageFormatProperties(#[source] VulkanError),
+    #[error("The selected color and depth formats have no common sample count")]
+    NoSupportedSampleCount,
     #[error("Cannot initialize Vulkan with a zero surface extent")]
     ZeroSurfaceExtent,
     #[error("Failed to get Vulkan surface present modes: {0}")]

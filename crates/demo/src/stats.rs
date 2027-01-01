@@ -111,6 +111,7 @@ impl StatsOverlay {
             ),
             None => writeln!(text, "VRAM n/a"),
         };
+        let _ = writeln!(text, "MSAA {}x", stats.msaa_sample_count);
         let _ = write!(
             text,
             "{} draws  {} triangles\n{}x{}  {}",
@@ -145,6 +146,7 @@ mod tests {
         triangles: 3456,
         width: 1024,
         height: 768,
+        msaa_sample_count: 4,
     };
 
     #[test]
@@ -158,7 +160,7 @@ mod tests {
         assert_eq!(
             overlay.text,
             "5 FPS  200.0 ms  max 400.0 ms\nGPU  50.00 ms  25% of frame\n\
-             VRAM 512 / 7000 MiB\n12 draws  3456 triangles\n1024x768  Test GPU"
+             VRAM 512 / 7000 MiB\nMSAA 4x\n12 draws  3456 triangles\n1024x768  Test GPU"
         );
         assert!(!overlay.add_frame(Duration::from_millis(100), None));
     }

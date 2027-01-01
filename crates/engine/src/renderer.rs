@@ -64,6 +64,8 @@ pub struct RenderStats {
     /// Size of the rendered image in pixels.
     pub width: u32,
     pub height: u32,
+    /// Fixed sample count selected for the color and depth attachments.
+    pub msaa_sample_count: u32,
 }
 
 /// Renderer-wide configuration.
@@ -170,6 +172,7 @@ impl Renderer {
             triangles: self.draw_counts.triangles,
             width: device_data.surface_extent.width,
             height: device_data.surface_extent.height,
+            msaa_sample_count: device_data.framebuffer_sample_count().as_raw(),
         }
     }
 

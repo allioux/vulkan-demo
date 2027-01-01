@@ -14,6 +14,7 @@ pub struct ImageDescriptor {
     pub usage: vk::ImageUsageFlags,
     pub properties: vk::MemoryPropertyFlags,
     pub mip_levels: u32,
+    pub samples: vk::SampleCountFlags,
 }
 
 pub struct Image {
@@ -32,6 +33,7 @@ impl Image {
             usage,
             properties,
             mip_levels,
+            samples,
         } = descriptor;
 
         let image_info = vk::ImageCreateInfo::default()
@@ -44,7 +46,7 @@ impl Image {
             .initial_layout(vk::ImageLayout::UNDEFINED)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .samples(vk::SampleCountFlags::TYPE_1);
+            .samples(samples);
 
         let allocation_info = vk_mem::AllocationCreateInfo {
             required_flags: properties,

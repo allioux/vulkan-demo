@@ -117,6 +117,7 @@ fn prepare_texture(base: &Base, data: TextureData) -> Result<PendingTexture> {
         usage: texture_usage(mip_levels),
         properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
         mip_levels,
+        samples: vk::SampleCountFlags::TYPE_1,
     })?;
     let staging_buffer = base.create_staging_buffer(&data.pixels)?;
 

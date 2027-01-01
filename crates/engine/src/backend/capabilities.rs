@@ -21,6 +21,27 @@ const DEPTH_FORMAT_CANDIDATES: [vk::Format; 3] = [
     vk::Format::D24_UNORM_S8_UINT,
 ];
 
+const SAMPLE_COUNT_PREFERENCE: [vk::SampleCountFlags; 7] = [
+    vk::SampleCountFlags::TYPE_64,
+    vk::SampleCountFlags::TYPE_32,
+    vk::SampleCountFlags::TYPE_16,
+    vk::SampleCountFlags::TYPE_8,
+    vk::SampleCountFlags::TYPE_4,
+    vk::SampleCountFlags::TYPE_2,
+    vk::SampleCountFlags::TYPE_1,
+];
+
+/// Selects the highest count supported by both exact attachment configurations.
+pub(crate) fn highest_common_sample_count(
+    color: vk::SampleCountFlags,
+    depth: vk::SampleCountFlags,
+) -> Option<vk::SampleCountFlags> {
+    let common = color & depth;
+    SAMPLE_COUNT_PREFERENCE
+        .into_iter()
+        .find(|count| common.contains(*count))
+}
+
 pub(crate) fn find_depth_format(
     mut query: impl FnMut(vk::Format) -> vk::FormatFeatureFlags2,
 ) -> Option<vk::Format> {
@@ -121,8 +142,8 @@ pub fn select_surface_extent(
 #[cfg(test)]
 mod tests {
     use super::{
-        api_version_at_least, find_depth_format, select_surface_extent,
-        validate_texture_declaration, validate_texture_features,
+        api_version_at_least, find_depth_format, highest_common_sample_count,
+        select_surface_extent, validate_texture_declaration, validate_texture_features,
     };
     use ash::vk;
 
@@ -213,6 +234,41 @@ mod tests {
         let capabilities = capabilities(extent(0, 0), extent(320, 240), extent(1920, 1080));
         assert_eq!(
             select_surface_extent(&capabilities, extent(1024, 768)),
+            None
+        );
+    }
+
+    #[test]
+    fn sample_count_selection_uses_the_highest_common_bit() {
+        let color = vk::SampleCountFlags::TYPE_1
+            | vk::SampleCountFlags::TYPE_2
+            | vk::SampleCountFlags::TYPE_4
+            | vk::SampleCountFlags::TYPE_8;
+        let depth = vk::SampleCountFlags::TYPE_1
+            | vk::SampleCountFlags::TYPE_4
+            | vk::SampleCountFlags::TYPE_16;
+
+        assert_eq!(
+            highest_common_sample_count(color, depth),
+            Some(vk::SampleCountFlags::TYPE_4)
+        );
+        assert_eq!(
+            highest_common_sample_count(color, vk::SampleCountFlags::TYPE_1),
+            Some(vk::SampleCountFlags::TYPE_1)
+        );
+    }
+
+    #[test]
+    fn sample_count_selection_rejects_empty_or_disjoint_masks() {
+        assert_eq!(
+            highest_common_sample_count(
+                vk::SampleCountFlags::empty(),
+                vk::SampleCountFlags::TYPE_4
+            ),
+            None
+        );
+        assert_eq!(
+            highest_common_sample_count(vk::SampleCountFlags::TYPE_2, vk::SampleCountFlags::TYPE_4),
             None
         );
     }

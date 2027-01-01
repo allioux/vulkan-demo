@@ -159,6 +159,21 @@ impl TransitionImageLayoutDesc {
         dst_stage_mask: vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
     };
 
+    /// Orders prior rendering and resolve reads before the shared multisample
+    /// color target is cleared and written again.
+    fn color_attachment() -> Self {
+        let access =
+            vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE;
+        Self {
+            old_layout: vk::ImageLayout::UNDEFINED,
+            new_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            src_access_mask: access,
+            dst_access_mask: access,
+            src_stage_mask: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            dst_stage_mask: vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+        }
+    }
+
     /// Orders earlier uses of the shared depth image before a pass that clears it.
     /// The old contents are never needed, so every frame can start from `UNDEFINED`.
     fn depth_attachment() -> Self {
@@ -207,6 +222,8 @@ pub struct Base {
     pub device_data: DeviceData,
     pub present_queue: vk::Queue,
     pub swapchain_data: SwapchainData,
+    // None when the selected framebuffer count is one and rendering is direct.
+    color_buffering_data: Option<ImageView>,
     depth_buffering_data: Option<DepthBufferingData>,
     // Keep validation active while every other backend field is destroyed.
     _debug_utils_messenger: Option<DebugUtilsMessenger>,
@@ -329,13 +346,19 @@ impl Base {
                 device_data,
                 present_queue,
                 swapchain_data,
+                color_buffering_data: None,
                 depth_buffering_data: None,
                 _debug_utils_messenger: debug_utils_messenger,
             };
+            base.color_buffering_data = base.create_color_image(base.device_data.surface_extent)?;
             base.depth_buffering_data =
                 Some(base.create_depth_image(base.device_data.surface_extent)?);
             Ok(base)
         }
+    }
+
+    fn cleanup_color_buffering(&mut self) {
+        drop(self.color_buffering_data.take());
     }
 
     fn cleanup_depth_buffering(&mut self) {
@@ -369,6 +392,7 @@ impl Base {
                 .device_wait_idle()
                 .map_vk(RenderError::RecreateDeviceWaitIdle)?;
 
+            let new_color_buffering_data = self.create_color_image(surface_extent)?;
             let new_depth_buffering_data = self.create_depth_image(surface_extent)?;
 
             self.cleanup_swapchain();
@@ -383,6 +407,7 @@ impl Base {
 
             self.swapchain_data = new_swapchain_data;
             self.device_data.surface_extent = surface_extent;
+            self.color_buffering_data = new_color_buffering_data;
             self.depth_buffering_data = Some(new_depth_buffering_data);
 
             Ok(true)
@@ -392,6 +417,7 @@ impl Base {
     pub fn invalidate_swapchain(&mut self) -> VkResult<()> {
         let wait_result = unsafe { self.device_data.device.device_wait_idle() };
         invalidate_with_wait(wait_result, || {
+            self.cleanup_color_buffering();
             self.cleanup_depth_buffering();
             self.cleanup_swapchain();
         })
@@ -447,13 +473,28 @@ impl Base {
             let scissor: vk::Rect2D = surface_extent.into();
             device.cmd_set_scissor(command_buffer, 0, std::slice::from_ref(&scissor));
 
-            let color_attachments = [vk::RenderingAttachmentInfo::default()
-                .image_view(image_view)
+            let mut color_attachment = vk::RenderingAttachmentInfo::default()
+                .image_view(
+                    self.color_buffering_data
+                        .as_ref()
+                        .map_or(image_view, |data| data.view),
+                )
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .resolve_mode(vk::ResolveModeFlags::NONE)
                 .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::STORE)
-                .clear_value(vk::ClearValue::default())];
+                .store_op(if self.color_buffering_data.is_some() {
+                    vk::AttachmentStoreOp::DONT_CARE
+                } else {
+                    vk::AttachmentStoreOp::STORE
+                })
+                .clear_value(vk::ClearValue::default());
+            if self.color_buffering_data.is_some() {
+                color_attachment = color_attachment
+                    .resolve_mode(vk::ResolveModeFlags::AVERAGE)
+                    .resolve_image_view(image_view)
+                    .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+            }
+            let color_attachments = [color_attachment];
 
             let depth_attachment = self.depth_buffering_data.as_ref().map(|data| {
                 vk::RenderingAttachmentInfo::default()
@@ -492,6 +533,16 @@ impl Base {
                 TransitionImageLayoutDesc::UNDEFINED_TO_COLOR_ATTACHMENT,
                 1,
             );
+
+            if let Some(data) = self.color_buffering_data.as_ref() {
+                self.transition_image_layout(
+                    command_buffer,
+                    data.image.image,
+                    vk::ImageAspectFlags::COLOR,
+                    TransitionImageLayoutDesc::color_attachment(),
+                    1,
+                );
+            }
 
             if let Some(data) = self.depth_buffering_data.as_ref() {
                 // Frame slots can overlap on the same queue. Order all prior depth
@@ -639,7 +690,7 @@ impl Base {
 
             let multisampling_info = vk::PipelineMultisampleStateCreateInfo::default()
                 .sample_shading_enable(false)
-                .rasterization_samples(vk::SampleCountFlags::TYPE_1)
+                .rasterization_samples(self.device_data.framebuffer_sample_count())
                 .min_sample_shading(1.0)
                 .alpha_to_coverage_enable(false)
                 .alpha_to_one_enable(false);
@@ -904,6 +955,32 @@ impl Base {
         self.device_data.memory_usage(&self.instance)
     }
 
+    fn create_color_image(&self, extent: vk::Extent2D) -> Result<Option<ImageView>> {
+        let samples = self.device_data.framebuffer_sample_count();
+        if samples == vk::SampleCountFlags::TYPE_1 {
+            return Ok(None);
+        }
+
+        let format = self.device_data.surface_format_khr.format;
+        let image = self.create_image(ImageDescriptor {
+            extent: extent.into(),
+            format,
+            tiling: vk::ImageTiling::OPTIMAL,
+            properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            mip_levels: 1,
+            samples,
+        })?;
+        let view = ImageView::new(
+            &self.device_data.device,
+            image,
+            format,
+            vk::ImageAspectFlags::COLOR,
+        )
+        .map_vk(RenderError::CreateImageView)?;
+        Ok(Some(view))
+    }
+
     fn create_depth_image(&self, extent: vk::Extent2D) -> Result<DepthBufferingData> {
         let depth_format = self.device_data.depth_format();
         let depth_image = self.create_image(ImageDescriptor {
@@ -913,6 +990,7 @@ impl Base {
             properties: vk::MemoryPropertyFlags::DEVICE_LOCAL,
             usage: vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
             mip_levels: 1,
+            samples: self.device_data.framebuffer_sample_count(),
         })?;
         let aspect_mask = depth_aspect_mask(depth_format);
         let view = ImageView::new(
@@ -974,6 +1052,26 @@ mod tests {
             assert_eq!(result, wait_result);
             assert_eq!(cleanup_calls.get(), 0);
         }
+    }
+
+    #[test]
+    fn color_barrier_covers_prior_resolve_and_current_attachment_access() {
+        let barrier = TransitionImageLayoutDesc::color_attachment();
+        let access =
+            vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE;
+
+        assert_eq!(barrier.old_layout, vk::ImageLayout::UNDEFINED);
+        assert_eq!(
+            barrier.new_layout,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        );
+        assert_eq!(
+            barrier.src_stage_mask,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+        );
+        assert_eq!(barrier.dst_stage_mask, barrier.src_stage_mask);
+        assert_eq!(barrier.src_access_mask, access);
+        assert_eq!(barrier.dst_access_mask, access);
     }
 
     #[test]
