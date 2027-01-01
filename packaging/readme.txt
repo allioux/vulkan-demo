@@ -3,12 +3,14 @@ CONTROLS
   Click         look around with the mouse
   Escape        release the mouse
   W A S D       move
-  Q / E         down / up
+  Space         jump
+  F             switch between walking and flying
+  Q / E         down / up while flying
   Shift         move faster
   M             mute
   F3            show or hide the performance window
 
-You fly freely and can go through walls.
+You walk, and walls stop you. While flying, you go through them.
 
 
 STARTING THE GAME
@@ -24,20 +26,6 @@ macOS 26 or later (Apple silicon)
 
 Linux (64-bit)
   Extract the archive and run ./demo.
-
-
-OTHER MAPS
-
-The default map is dream_garden. To play the space station instead:
-
-Windows
-  demo.exe --map reactor_painted_lit
-
-macOS
-  demo.app/Contents/MacOS/demo --map reactor_painted_lit
-
-Linux
-  ./demo --map reactor_painted_lit
 
 
 IF IT DOES NOT START

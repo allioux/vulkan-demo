@@ -2,38 +2,25 @@
 
 ## Reactor map
 
-`reactor_painted_lit.glb`, `reactor_painted_lightmapped.glb`, and
-`reactor_painted.glb` are original maps created for this project by
+`reactor_painted_lightmapped.glb` is an original map created for this project by
 `tools/reactor-map`. Geometry, surface textures, signs, screens, sky, and
-planets are procedural. They contain nothing from Doom 3, Warsow, or Team
-Fortress 2.
+planets are procedural. It contains nothing from Doom 3, Warsow, or Team
+Fortress 2. Release packages leave it out to keep the download small.
 
-`reactor_painted_lit.glb` stores path-traced lighting in its base-color
-textures, for the unlit renderer.
-
-`reactor_painted_lightmapped.glb` has the same geometry with repeating albedo
-textures and five separate 4096x4096 baked lightmap pages. Lightmap metadata is
-stored in material `extras.lightmap`, with UV1 in `TEXCOORD_1`. Painted bevel/AO
-edge modulation is omitted.
-
-`reactor_painted.glb` has the same geometry without lighting, grouped by
-material, with repeating albedo and tangent-space normal textures plus `NORMAL`
-and `TANGENT` attributes. It lists the lamps used by the bake as
-`KHR_lights_punctual`. Their intensities are Blender watts, not candela, and
-area lamps are approximated by wide spots, so expect to rescale them. Its lamps
-and screens also have a base color, so they stay visible without emissive
-support.
+It has repeating albedo textures and five separate 4096x4096 baked lightmap
+pages. Lightmap metadata is stored in material `extras.lightmap`, with UV1 in
+`TEXCOORD_1`. Painted bevel/AO edge modulation is omitted.
 
 Clamped texture samplers stop at mip level 1 to avoid blending atlas islands.
 Extreme minification can still shimmer on those surfaces.
 
-The maps also place their sounds, as nodes with these custom properties:
+Both maps place their sounds, as nodes with these custom properties:
 
 - `sound`: the name of a file in `sounds/`, without its extension.
 - `sound_range`: the distances in metres at which the sound is loudest and
   silent. Without it, the sound is heard everywhere.
 
-`tools/reactor-map/emitters.py` lists them.
+`tools/reactor-map/emitters.py` lists those of this map.
 
 ## Dream Garden
 
@@ -54,7 +41,7 @@ Open Font License in `crates/launcher/assets/rakkas-license.txt`.
 ## Collisions
 
 Players collide with the nodes that have the custom property `collision: true`,
-which are never drawn. Without any, as in the reactor maps, they collide with
+which are never drawn. Without any, as in the reactor map, they collide with
 everything visible. Dream Garden leaves out its foliage this way.
 
 ## Sounds

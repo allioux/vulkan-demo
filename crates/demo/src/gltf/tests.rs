@@ -230,46 +230,37 @@ fn load_without_images(name: &str) -> MapData {
 }
 
 #[test]
-fn loads_reactor_maps_with_matching_geometry() {
-    let index_count = |map: &MapData| -> usize {
-        let meshes = &map.meshes;
-        meshes.iter().map(|mesh| mesh.indices.len()).sum()
-    };
-    let [lit, tiled] = ["reactor_painted_lit.glb", "reactor_painted.glb"].map(load_without_images);
-    assert!(index_count(&lit) > 0);
-    assert_eq!(index_count(&lit), index_count(&tiled));
-    assert_eq!(lit.sounds, tiled.sounds);
-    let reactor = lit.sounds.iter().find(|sound| sound.name == "reactor");
+fn loads_reactor_map() {
+    let map = load_without_images("reactor_painted_lightmapped.glb");
+    assert!(!map.meshes.is_empty());
+    let reactor = map.sounds.iter().find(|sound| sound.name == "reactor");
     let reactor = reactor.expect("the map places the reactor sound");
     assert_eq!(reactor.position, [0.0, 17.0, 4.0]);
     assert_eq!(reactor.range, Some((4.0, 40.0)));
-    assert!(tiled.materials.iter().any(|material| {
-        material.base_color_texture != 0
-            && material.sampler.address_mode == AddressMode::Repeat
-            && material.sampler.max_mip_level.is_none()
-    }));
-    for map in [&lit, &tiled] {
-        let mut textured_count = 0;
-        let mut clamped_count = 0;
-        for material in &map.materials {
-            if material.base_color_texture == 0 {
-                continue;
+
+    assert!(map.materials.iter().any(|m| m.lightmap.is_some()));
+    let mut repeating_count = 0;
+    let mut clamped_count = 0;
+    for material in &map.materials {
+        if material.base_color_texture == 0 {
+            continue;
+        }
+        assert_eq!(material.sampler.min_filter, Filter::Linear);
+        assert_eq!(material.sampler.mipmap_filter, Some(Filter::Linear));
+        assert!(map.textures[material.base_color_texture].generate_mipmaps);
+        match material.sampler.address_mode {
+            AddressMode::ClampToEdge => {
+                clamped_count += 1;
+                assert_eq!(material.sampler.max_mip_level, Some(1));
             }
-            textured_count += 1;
-            assert_eq!(material.sampler.min_filter, Filter::Linear);
-            assert_eq!(material.sampler.mipmap_filter, Some(Filter::Linear));
-            assert!(map.textures[material.base_color_texture].generate_mipmaps);
-            match material.sampler.address_mode {
-                AddressMode::ClampToEdge => {
-                    clamped_count += 1;
-                    assert_eq!(material.sampler.max_mip_level, Some(1));
-                }
-                AddressMode::Repeat => assert_eq!(material.sampler.max_mip_level, None),
+            AddressMode::Repeat => {
+                repeating_count += 1;
+                assert_eq!(material.sampler.max_mip_level, None);
             }
         }
-        assert!(textured_count > 0);
-        assert!(clamped_count > 0);
     }
+    assert!(repeating_count > 0);
+    assert!(clamped_count > 0);
 }
 
 #[test]
