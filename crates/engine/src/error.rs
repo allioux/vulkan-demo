@@ -5,6 +5,7 @@ use std::num::TryFromIntError;
 
 use ash::vk;
 
+use crate::requirements::TextureRequirement;
 use crate::scene::{MaterialId, MeshId, ObjectId, ShaderProgramId, TextureId, UiTextureId};
 
 /// A Vulkan status code without exposing the backend type in the public API.
@@ -249,6 +250,8 @@ pub enum RenderError {
     TextureFormatUnsupported(vk::Format),
     #[error("Texture format {0:?} does not support linear blit mipmap generation")]
     MipmapGenerationUnsupported(vk::Format),
+    #[error("Texture requirement {0:?} was not declared at renderer initialization")]
+    TextureRequirementNotDeclared(TextureRequirement),
     #[error("Vulkan returned no uploaded texture")]
     NoUploadedTexture,
 

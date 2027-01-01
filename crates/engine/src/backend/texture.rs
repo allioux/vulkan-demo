@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
+use super::capabilities;
 use ash::vk;
 
 use crate::backend::buffer::Buffer;
 use crate::backend::objects::CommandPool;
 use crate::backend::{Base, Image, ImageDescriptor, ImageView, TransitionImageLayoutDesc};
 use crate::error::{RenderError, Result, VkResultExt};
-use crate::scene::{TextureData, TextureFormat};
+use crate::requirements::TextureRequirement;
+use crate::scene::TextureData;
 
 pub struct Texture {
     view: ImageView,
@@ -32,15 +34,6 @@ struct PendingTexture {
     image: Image,
     extent: vk::Extent3D,
     format: vk::Format,
-}
-
-fn vulkan_format(format: TextureFormat) -> vk::Format {
-    match format {
-        TextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
-        TextureFormat::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
-        TextureFormat::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
-        TextureFormat::Bgra8Srgb => vk::Format::B8G8R8A8_SRGB,
-    }
 }
 
 fn upload_staged_textures(
@@ -93,30 +86,29 @@ fn texture_usage(mip_levels: u32) -> vk::ImageUsageFlags {
     usage
 }
 
+fn upload_mip_levels(width: u32, height: u32, generate_mipmaps: bool) -> Option<u32> {
+    let full_chain = Image::mip_levels(width, height)?;
+    Some(if generate_mipmaps { full_chain } else { 1 })
+}
+
 fn prepare_texture(base: &Base, data: TextureData) -> Result<PendingTexture> {
     let extent = vk::Extent3D {
         width: data.width,
         height: data.height,
         depth: 1,
     };
-    let format = vulkan_format(data.format);
-    let mip_levels =
-        Image::mip_levels(extent.width, extent.height).ok_or(RenderError::ZeroTextureExtent)?;
-    let features = base.optimal_format_features(format);
-    let upload_and_sampling = vk::FormatFeatureFlags2::TRANSFER_DST
-        | vk::FormatFeatureFlags2::SAMPLED_IMAGE
-        | vk::FormatFeatureFlags2::SAMPLED_IMAGE_FILTER_LINEAR;
-    if !features.contains(upload_and_sampling) {
-        return Err(RenderError::TextureFormatUnsupported(format));
-    }
-    if mip_levels > 1 {
-        let mipmap_generation = vk::FormatFeatureFlags2::TRANSFER_SRC
-            | vk::FormatFeatureFlags2::BLIT_SRC
-            | vk::FormatFeatureFlags2::BLIT_DST;
-        if !features.contains(mipmap_generation) {
-            return Err(RenderError::MipmapGenerationUnsupported(format));
-        }
-    }
+    let format = capabilities::vulkan_format(data.format);
+    let mip_levels = upload_mip_levels(extent.width, extent.height, data.generate_mipmaps)
+        .ok_or(RenderError::ZeroTextureExtent)?;
+    let requirement = if mip_levels > 1 {
+        TextureRequirement::Mipmapped(data.format)
+    } else {
+        TextureRequirement::Sampled(data.format)
+    };
+    capabilities::validate_texture_declaration(
+        requirement,
+        base.device_data.texture_declaration(data.format),
+    )?;
 
     let image = base.create_image(ImageDescriptor {
         extent,
@@ -276,7 +268,7 @@ fn generate_mipmaps(
 mod tests {
     use ash::vk;
 
-    use super::{halve_dimension, texture_usage};
+    use super::{halve_dimension, texture_usage, upload_mip_levels};
 
     #[test]
     fn transfer_src_is_only_used_for_mipmap_generation() {
@@ -288,6 +280,18 @@ mod tests {
 
         let mipmapped = texture_usage(2);
         assert!(mipmapped.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+    }
+
+    #[test]
+    fn upload_mip_levels_honors_the_generation_choice() {
+        assert_eq!(upload_mip_levels(1024, 512, false), Some(1));
+        assert_eq!(upload_mip_levels(1024, 512, true), Some(11));
+        assert_eq!(upload_mip_levels(1, 1, true), Some(1));
+
+        for generate_mipmaps in [false, true] {
+            assert_eq!(upload_mip_levels(0, 512, generate_mipmaps), None);
+            assert_eq!(upload_mip_levels(512, 0, generate_mipmaps), None);
+        }
     }
 
     #[test]

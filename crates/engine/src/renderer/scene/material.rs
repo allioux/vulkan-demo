@@ -62,10 +62,6 @@ impl GpuMaterial {
 }
 
 fn create_sampler(base: &Base, sampler: SamplerDesc, level_count: u32) -> Result<Arc<Sampler>> {
-    let properties = unsafe {
-        base.instance
-            .get_physical_device_properties(base.device_data.physical_device)
-    };
     let (mipmap_mode, max_lod) =
         mipmap_settings(sampler.mipmap_filter, level_count, sampler.max_mip_level);
     let sampler_info = vk::SamplerCreateInfo::default()
@@ -75,7 +71,7 @@ fn create_sampler(base: &Base, sampler: SamplerDesc, level_count: u32) -> Result
         .address_mode_v(address_mode(sampler.address_mode))
         .address_mode_w(address_mode(sampler.address_mode))
         .anisotropy_enable(sampler.anisotropy)
-        .max_anisotropy(properties.limits.max_sampler_anisotropy)
+        .max_anisotropy(base.device_data.properties().limits.max_sampler_anisotropy)
         .border_color(vk::BorderColor::INT_OPAQUE_BLACK)
         .unnormalized_coordinates(false)
         .compare_enable(false)

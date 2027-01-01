@@ -28,10 +28,6 @@ impl GpuTimer {
         if valid_bits == 0 {
             return Ok(None);
         }
-        let properties = unsafe {
-            base.instance
-                .get_physical_device_properties(device_data.physical_device)
-        };
         let pool_info = vk::QueryPoolCreateInfo::default()
             .query_type(vk::QueryType::TIMESTAMP)
             .query_count(in_flight_frames * QUERIES_PER_FRAME);
@@ -39,7 +35,7 @@ impl GpuTimer {
             .map_vk(RenderError::CreateQueryPool)?;
         Ok(Some(Self {
             pool: QueryPool::new(&device_data.device, pool),
-            nanoseconds_per_tick: f64::from(properties.limits.timestamp_period),
+            nanoseconds_per_tick: f64::from(device_data.properties().limits.timestamp_period),
             valid_bits,
             recorded: vec![false; in_flight_frames as usize],
             latest: None,

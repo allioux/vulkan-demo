@@ -19,6 +19,8 @@ pub struct SamplerDesc {
     pub address_mode: AddressMode,
     pub anisotropy: bool,
     /// Filter used between mip levels, or `None` to sample only the base level.
+    /// Has no effect unless the texture was uploaded with `generate_mipmaps: true`
+    /// and has multiple levels.
     pub mipmap_filter: Option<Filter>,
     /// Highest mip level that may be sampled, or `None` for the texture's full chain.
     pub max_mip_level: Option<u32>,

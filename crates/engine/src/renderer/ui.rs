@@ -235,12 +235,8 @@ impl UiRenderer {
 }
 
 fn validate_texture(base: &Base, data: &TextureData) -> Result<()> {
-    let properties = unsafe {
-        base.instance
-            .get_physical_device_properties(base.device_data.physical_device)
-    };
     data.validate()?;
-    data.validate_device_limits(properties.limits.max_image_dimension2_d)
+    data.validate_device_limits(base.device_data.properties().limits.max_image_dimension2_d)
 }
 
 /// Rejects ranges and indices that would make the GPU read outside the buffers.

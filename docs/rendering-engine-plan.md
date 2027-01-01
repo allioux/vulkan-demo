@@ -194,7 +194,10 @@ let shaders = ShaderSet {
     vertex: ShaderSource::new(vertex_spirv, "main"),
     fragment: ShaderSource::new(fragment_spirv, "main"),
 };
-let mut renderer = Renderer::new(window, RendererConfig::new())?;
+let requirements = RendererRequirements {
+    textures: vec![TextureRequirement::Sampled(format)],
+};
+let mut renderer = Renderer::new(window, RendererConfig::new(requirements))?;
 let program = renderer.create_shader_program(
     shaders,
     ShaderInterface::TexturedMaterial,
@@ -205,6 +208,7 @@ let texture = renderer.create_texture(TextureData {
     height,
     format,
     pixels,
+    generate_mipmaps: false,
 })?;
 let material = renderer.create_material(MaterialDesc {
     program,
@@ -231,7 +235,10 @@ let status = renderer.render(&camera)?;
 
 `Renderer::create_textures` uploads a `Vec<TextureData>` in one batch and
 returns IDs in input order. Empty input returns an empty vector.
-`create_texture` remains as a one-item compatibility wrapper.
+`create_texture` remains as a one-item compatibility wrapper. Each texture's
+`generate_mipmaps` field selects a full chain or a single base level; the
+application declares the corresponding `Sampled` or `Mipmapped` requirements
+in `RendererConfig`.
 
 For CPU scene updates, add `ObjectDesc` values with `Scene::add_node`, call
 `renderer.sync_scene(&scene)`, mutate transforms through `Scene::transform_mut`,
@@ -241,7 +248,7 @@ under slot reuse; use one creation path consistently when ordering matters.
 
 Public building blocks are:
 
-- `Renderer` and `RendererConfig`.
+- `Renderer`, `RendererConfig`, `RendererRequirements`, and `TextureRequirement`.
 - `Camera`, `Transform`, `MeshData`, `Vertex`, `TextureData`, `TextureFormat`,
   `MaterialDesc`, `SamplerDesc`, `Filter`, `AddressMode`, `ObjectDesc`, `Scene`,
   `ShaderSet`, `ShaderSource`, and `ShaderInterface`.
@@ -763,7 +770,8 @@ Design decisions:
 - The initial public API is
   `create_shader_program(shaders, ShaderInterface::TexturedMaterial)`, returning
   a `ShaderProgramId`. `MaterialDesc` contains that ID alongside its texture and
-  sampler. `RendererConfig` retains frame configuration only.
+  sampler. `RendererConfig` retains frame configuration and the application's
+  explicitly declared device capabilities.
 - `ShaderInterface::TexturedMaterial` explicitly selects the existing canonical
   vertex, descriptor, UBO, and sampled-image layout. This establishes the
   per-program interface boundary without prematurely building a general shader

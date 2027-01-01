@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use engine::{
     Camera, Filter, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc,
-    RenderError, Renderer, RendererConfig, SamplerDesc, Scene, ShaderInterface, ShaderProgramId,
-    ShaderSet, ShaderSource, TextureData, TextureFormat, TextureId, Transform, Vertex,
+    RenderError, Renderer, RendererConfig, RendererRequirements, SamplerDesc, Scene,
+    ShaderInterface, ShaderProgramId, ShaderSet, ShaderSource, TextureData, TextureFormat,
+    TextureId, TextureRequirement, Transform, Vertex,
 };
 use eyre::{Result as EyreResult, eyre};
 use image::ImageReader;
@@ -61,7 +62,9 @@ fn demo_shaders() -> ShaderSet {
 impl DemoAssets {
     pub fn load() -> Result<Self, DemoError> {
         let mesh = load_mesh(&asset_path("models/viking_room.obj"))?;
-        let config = RendererConfig::new();
+        let config = RendererConfig::new(RendererRequirements {
+            textures: vec![TextureRequirement::Mipmapped(TextureFormat::Rgba8Srgb)],
+        });
         let shaders = demo_shaders();
         let room_texture = load_texture(&asset_path("textures/viking_room.png"))?;
         Ok(Self {
@@ -69,7 +72,7 @@ impl DemoAssets {
             shaders,
             mesh,
             room_texture,
-            checker_texture: checker_texture(),
+            checker_texture: checker_texture(true),
         })
     }
 }
@@ -222,7 +225,7 @@ pub(crate) fn run_destruction_cycle(
     let program =
         renderer.create_shader_program(demo_shaders(), ShaderInterface::TexturedMaterial)?;
     let mesh = renderer.create_mesh(temporary_mesh())?;
-    let texture = renderer.create_texture(checker_texture())?;
+    let texture = renderer.create_texture(checker_texture(false))?;
     let material = renderer.create_material(MaterialDesc {
         program,
         base_color: texture,
@@ -336,7 +339,7 @@ pub(crate) fn run_destruction_cycle(
     let recycled_program =
         renderer.create_shader_program(demo_shaders(), ShaderInterface::TexturedMaterial)?;
     let recycled_mesh = renderer.create_mesh(temporary_mesh())?;
-    let recycled_texture = renderer.create_texture(checker_texture())?;
+    let recycled_texture = renderer.create_texture(checker_texture(false))?;
     let recycled_material = renderer.create_material(MaterialDesc {
         program: recycled_program,
         base_color: recycled_texture,
@@ -454,6 +457,7 @@ fn load_texture(path: &Path) -> Result<TextureData, DemoError> {
         height,
         format: TextureFormat::Rgba8Srgb,
         pixels: image.into_raw(),
+        generate_mipmaps: true,
     })
 }
 
@@ -480,7 +484,7 @@ fn temporary_mesh() -> MeshData {
     }
 }
 
-fn checker_texture() -> TextureData {
+fn checker_texture(generate_mipmaps: bool) -> TextureData {
     const WIDTH: u32 = 13;
     const HEIGHT: u32 = 5;
 
@@ -500,6 +504,7 @@ fn checker_texture() -> TextureData {
         height: HEIGHT,
         format: TextureFormat::Rgba8Srgb,
         pixels,
+        generate_mipmaps,
     }
 }
 
@@ -535,7 +540,7 @@ mod tests {
 
     #[test]
     fn checker_texture_has_packed_rgba_data() {
-        let texture = checker_texture();
+        let texture = checker_texture(false);
         assert_eq!(texture.width, 13);
         assert_eq!(texture.height, 5);
         assert_eq!(texture.pixels.len(), 13 * 5 * 4);

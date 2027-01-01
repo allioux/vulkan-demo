@@ -1,6 +1,6 @@
 use crate::error::{RenderError, Result};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TextureFormat {
     Rgba8Unorm,
     Rgba8Srgb,
@@ -23,6 +23,11 @@ pub struct TextureData {
     pub height: u32,
     pub format: TextureFormat,
     pub pixels: Vec<u8>,
+    /// Generate a full mipmap chain when the dimensions permit it. If false,
+    /// the image has one level and needs no blit support, regardless of size.
+    /// Multi-level uploads require a `Mipmapped` declaration; single-level
+    /// uploads require `Sampled`, which `Mipmapped` also includes.
+    pub generate_mipmaps: bool,
 }
 
 impl TextureData {
@@ -71,6 +76,7 @@ mod tests {
             height,
             format: TextureFormat::Rgba8Srgb,
             pixels,
+            generate_mipmaps: false,
         }
     }
 

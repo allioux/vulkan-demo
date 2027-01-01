@@ -158,6 +158,7 @@ fn white_texture() -> TextureData {
         height: 1,
         format: TextureFormat::Rgba8Srgb,
         pixels: vec![255; 4],
+        generate_mipmaps: false,
     }
 }
 
@@ -219,14 +220,19 @@ fn import_textures(
         let index = texture.index();
         let imported_index = textures.len();
         let image = &images[texture.source().index()];
-        textures.push(convert_image(image, index)?);
-        samplers.push(import_sampler(&texture.sampler(), index)?);
+        let sampler = import_sampler(&texture.sampler(), index)?;
+        textures.push(convert_image(
+            image,
+            index,
+            sampler.mipmap_filter.is_some(),
+        )?);
+        samplers.push(sampler);
         indices[index] = imported_index;
     }
     Ok((textures, samplers, indices))
 }
 
-fn convert_image(image: &ImageData, texture: usize) -> Result<TextureData> {
+fn convert_image(image: &ImageData, texture: usize, generate_mipmaps: bool) -> Result<TextureData> {
     let image = match image.format {
         ImageFormat::R8 => ImageBuffer::from_raw(image.width, image.height, image.pixels.clone())
             .map(DynamicImage::ImageLuma8),
@@ -253,6 +259,7 @@ fn convert_image(image: &ImageData, texture: usize) -> Result<TextureData> {
         height: image.height(),
         format: TextureFormat::Rgba8Srgb,
         pixels: pixels.into_raw(),
+        generate_mipmaps,
     })
 }
 

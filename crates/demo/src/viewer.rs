@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use engine::{
-    Camera, MaterialDesc, MeshId, ObjectDesc, RenderError, Renderer, RendererConfig, Scene,
-    ShaderProgramId, ShaderSet, ShaderSource, TextureId,
+    Camera, MaterialDesc, MeshId, ObjectDesc, RenderError, Renderer, RendererConfig,
+    RendererRequirements, Scene, ShaderProgramId, ShaderSet, ShaderSource, TextureFormat,
+    TextureId, TextureRequirement,
 };
 
 use crate::{
@@ -19,7 +20,12 @@ pub(crate) struct ViewerAssets {
 impl ViewerAssets {
     pub(crate) fn load(path: &Path) -> Result<Self, ImportError> {
         Ok(Self {
-            config: RendererConfig::new(),
+            config: RendererConfig::new(RendererRequirements {
+                textures: vec![
+                    TextureRequirement::Mipmapped(TextureFormat::Rgba8Srgb),
+                    TextureRequirement::Sampled(TextureFormat::Rgba8Unorm),
+                ],
+            }),
             shaders: viewer_shaders(),
             map: load(path)?,
         })

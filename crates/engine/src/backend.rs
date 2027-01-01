@@ -20,6 +20,7 @@ use self::debug_utils::DebugUtilsMessenger;
 use self::objects::{CommandPool, Instance};
 use crate::backend::buffer::{Buffer, MappedBuffer};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
+use crate::requirements::RendererRequirements;
 use crate::scene::BASE_COLOR_PUSH_CONSTANT_OFFSET;
 use crate::validation::ValidationLog;
 
@@ -212,7 +213,7 @@ pub struct Base {
 }
 
 impl Base {
-    pub fn new(window: Arc<Window>) -> Result<Base> {
+    pub fn new(window: Arc<Window>, requirements: &RendererRequirements) -> Result<Base> {
         let window_size = window.inner_size();
         if window_size.width == 0 || window_size.height == 0 {
             return Err(RenderError::ZeroWindowExtent);
@@ -309,7 +310,7 @@ impl Base {
                 width: window_size.width,
             };
 
-            let device_data = DeviceData::new(&instance, &surface_data, extent)?;
+            let device_data = DeviceData::new(&instance, &surface_data, extent, requirements)?;
             let present_queue = device_data
                 .device
                 .get_device_queue(device_data.queue_family_index, 0);
@@ -666,7 +667,7 @@ impl Base {
                 .color_attachment_formats(std::slice::from_ref(
                     &self.device_data.surface_format_khr.format,
                 ))
-                .depth_attachment_format(self.find_depth_format()?);
+                .depth_attachment_format(self.device_data.depth_format());
 
             let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
             let dynamic_state_info =
@@ -898,62 +899,13 @@ impl Base {
         }
     }
 
-    pub fn optimal_format_features(&self, format: vk::Format) -> vk::FormatFeatureFlags2 {
-        let mut properties3 = vk::FormatProperties3::default();
-        let mut properties2 = vk::FormatProperties2::default().push(&mut properties3);
-        unsafe {
-            self.instance.get_physical_device_format_properties2(
-                self.device_data.physical_device,
-                format,
-                &mut properties2,
-            );
-        }
-
-        properties3.optimal_tiling_features
-    }
-
-    pub fn find_supported_format(
-        &self,
-        candidates: Vec<vk::Format>,
-        tiling: vk::ImageTiling,
-        features: vk::FormatFeatureFlags,
-    ) -> Result<vk::Format> {
-        unsafe {
-            for candidate in candidates {
-                let props = self.instance.get_physical_device_format_properties(
-                    self.device_data.physical_device,
-                    candidate,
-                );
-
-                let supported_features = match tiling {
-                    vk::ImageTiling::LINEAR => props.linear_tiling_features,
-                    vk::ImageTiling::OPTIMAL => props.optimal_tiling_features,
-                    _ => continue,
-                };
-
-                if supported_features & features == features {
-                    return Ok(candidate);
-                }
-            }
-            Err(RenderError::NoSupportedFormat)
-        }
-    }
-
-    pub fn find_depth_format(&self) -> Result<vk::Format> {
-        let candidates = vec![
-            vk::Format::D32_SFLOAT,
-            vk::Format::D32_SFLOAT_S8_UINT,
-            vk::Format::D24_UNORM_S8_UINT,
-        ];
-        self.find_supported_format(
-            candidates,
-            vk::ImageTiling::OPTIMAL,
-            vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT,
-        )
+    /// Queries dynamic memory usage at the backend boundary.
+    pub fn memory_usage(&self) -> Option<MemoryUsage> {
+        self.device_data.memory_usage(&self.instance)
     }
 
     fn create_depth_image(&self, extent: vk::Extent2D) -> Result<DepthBufferingData> {
-        let depth_format = self.find_depth_format()?;
+        let depth_format = self.device_data.depth_format();
         let depth_image = self.create_image(ImageDescriptor {
             extent: extent.into(),
             format: depth_format,

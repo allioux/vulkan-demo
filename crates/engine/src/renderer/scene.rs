@@ -137,11 +137,7 @@ impl GpuScene {
             return Ok(Vec::new());
         }
 
-        let properties = unsafe {
-            base.instance
-                .get_physical_device_properties(base.device_data.physical_device)
-        };
-        let max_dimension = properties.limits.max_image_dimension2_d;
+        let max_dimension = base.device_data.properties().limits.max_image_dimension2_d;
         for texture in &data {
             texture.validate()?;
             texture.validate_device_limits(max_dimension)?;

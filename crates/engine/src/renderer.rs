@@ -7,6 +7,7 @@ use winit::window::Window;
 use crate::backend::objects::{CommandBufferList, CommandPool, FenceList, SemaphoreList};
 use crate::backend::{Base, wait_allows_cleanup};
 use crate::error::{RenderError, Result, VkResultExt, VulkanError};
+use crate::requirements::RendererRequirements;
 use crate::scene::{
     Camera, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc, ObjectId, Scene,
     ShaderInterface, ShaderProgramId, ShaderSet, TextureData, TextureId, Transform, UiFrame,
@@ -69,18 +70,15 @@ pub struct RenderStats {
 #[derive(Debug)]
 pub struct RendererConfig {
     pub frames_in_flight: NonZeroU32,
+    /// Application-specific capabilities validated during initialization.
+    pub requirements: RendererRequirements,
 }
 
 impl RendererConfig {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Default for RendererConfig {
-    fn default() -> Self {
+    pub fn new(requirements: RendererRequirements) -> Self {
         Self {
             frames_in_flight: NonZeroU32::new(2).expect("two is nonzero"),
+            requirements,
         }
     }
 }
@@ -104,11 +102,14 @@ pub struct Renderer {
 
 impl Renderer {
     fn initialize(window: Arc<Window>, config: RendererConfig) -> Result<Self> {
-        let RendererConfig { frames_in_flight } = config;
+        let RendererConfig {
+            frames_in_flight,
+            requirements,
+        } = config;
         let in_flight_frames = frames_in_flight.get();
 
         let window_size = window.inner_size();
-        let base = Base::new(window)?;
+        let base = Base::new(window, &requirements)?;
         let (command_pool, command_buffers) = create_command_resources(&base, in_flight_frames)?;
 
         let scene = GpuScene::new(&base, in_flight_frames)?;
@@ -164,7 +165,7 @@ impl Renderer {
         let device_data = &self.base.device_data;
         RenderStats {
             gpu_frame_time: self.gpu_frame_time(),
-            memory: device_data.memory_usage(&self.base.instance),
+            memory: self.base.memory_usage(),
             draw_calls: self.draw_counts.draw_calls,
             triangles: self.draw_counts.triangles,
             width: device_data.surface_extent.width,

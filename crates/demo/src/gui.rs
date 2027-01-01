@@ -119,6 +119,7 @@ impl Gui {
             height: height as u32,
             format: TextureFormat::Rgba8Unorm,
             pixels: image.pixels().iter().flat_map(Color32::to_array).collect(),
+            generate_mipmaps: false,
         })?;
         self.textures.insert(id, GuiTexture { image, id: new_id });
         Ok(old_id)

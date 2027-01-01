@@ -179,6 +179,7 @@ fn loads_asymmetric_map_and_default_resources() {
     assert_eq!(map.textures[0].width, 1);
     assert_eq!(map.textures[0].height, 1);
     assert_eq!(map.textures[0].pixels, vec![255; 4]);
+    assert!(!map.textures[0].generate_mipmaps);
     assert_eq!(map.materials[0].base_color_factor, [1.0; 4]);
     assert_eq!(map.materials[0].base_color_texture, 0);
 
@@ -252,6 +253,7 @@ fn loads_reactor_maps_with_matching_geometry() {
             textured_count += 1;
             assert_eq!(material.sampler.min_filter, Filter::Linear);
             assert_eq!(material.sampler.mipmap_filter, Some(Filter::Linear));
+            assert!(map.textures[material.base_color_texture].generate_mipmaps);
             match material.sampler.address_mode {
                 AddressMode::ClampToEdge => {
                     clamped_count += 1;
@@ -623,6 +625,7 @@ fn imports_only_used_textures_and_preserves_filter_modes() {
     assert_eq!(samplers[1].min_filter, Filter::Linear);
     assert_eq!(samplers[1].mag_filter, Filter::Nearest);
     assert_eq!(samplers[1].mipmap_filter, None);
+    assert!(!textures[1].generate_mipmaps);
 }
 
 #[test]
@@ -669,7 +672,7 @@ fn rejects_invalid_image_buffer_lengths() {
         height: 1,
     };
     assert!(matches!(
-        convert_image(&image, 0),
+        convert_image(&image, 0, false),
         Err(ImportError::ImageData { texture: 0 })
     ));
 }

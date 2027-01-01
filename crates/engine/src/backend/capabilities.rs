@@ -2,6 +2,72 @@ use std::ffi::CStr;
 
 use ash::vk;
 
+use crate::error::{RenderError, Result};
+use crate::requirements::TextureRequirement;
+use crate::scene::TextureFormat;
+
+pub(crate) fn vulkan_format(format: TextureFormat) -> vk::Format {
+    match format {
+        TextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+        TextureFormat::Rgba8Srgb => vk::Format::R8G8B8A8_SRGB,
+        TextureFormat::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
+        TextureFormat::Bgra8Srgb => vk::Format::B8G8R8A8_SRGB,
+    }
+}
+
+const DEPTH_FORMAT_CANDIDATES: [vk::Format; 3] = [
+    vk::Format::D32_SFLOAT,
+    vk::Format::D32_SFLOAT_S8_UINT,
+    vk::Format::D24_UNORM_S8_UINT,
+];
+
+pub(crate) fn find_depth_format(
+    mut query: impl FnMut(vk::Format) -> vk::FormatFeatureFlags2,
+) -> Option<vk::Format> {
+    DEPTH_FORMAT_CANDIDATES
+        .into_iter()
+        .find(|&format| query(format).contains(vk::FormatFeatureFlags2::DEPTH_STENCIL_ATTACHMENT))
+}
+
+/// Validates device support for a texture requirement without accessing Vulkan.
+pub(crate) fn validate_texture_features(
+    format: vk::Format,
+    optimal_features: vk::FormatFeatureFlags2,
+    generate_mipmaps: bool,
+) -> Result<()> {
+    let upload_and_sampling = vk::FormatFeatureFlags2::TRANSFER_DST
+        | vk::FormatFeatureFlags2::SAMPLED_IMAGE
+        | vk::FormatFeatureFlags2::SAMPLED_IMAGE_FILTER_LINEAR;
+    if !optimal_features.contains(upload_and_sampling) {
+        return Err(RenderError::TextureFormatUnsupported(format));
+    }
+
+    if generate_mipmaps {
+        let mipmap_generation = vk::FormatFeatureFlags2::TRANSFER_SRC
+            | vk::FormatFeatureFlags2::BLIT_SRC
+            | vk::FormatFeatureFlags2::BLIT_DST;
+        if !optimal_features.contains(mipmap_generation) {
+            return Err(RenderError::MipmapGenerationUnsupported(format));
+        }
+    }
+
+    Ok(())
+}
+
+/// Checks the application's declaration after initialization validated support.
+pub(crate) fn validate_texture_declaration(
+    requirement: TextureRequirement,
+    declared_mipmaps: Option<bool>,
+) -> Result<()> {
+    let Some(declared_mipmaps) = declared_mipmaps else {
+        return Err(RenderError::TextureRequirementNotDeclared(requirement));
+    };
+    if requirement.mipmapped() && !declared_mipmaps {
+        return Err(RenderError::TextureRequirementNotDeclared(requirement));
+    }
+    Ok(())
+}
+
 pub fn api_version_at_least(actual: u32, required: u32) -> bool {
     (vk::api_version_major(actual), vk::api_version_minor(actual))
         >= (
@@ -54,8 +120,15 @@ pub fn select_surface_extent(
 
 #[cfg(test)]
 mod tests {
-    use super::{api_version_at_least, select_surface_extent};
+    use super::{
+        api_version_at_least, find_depth_format, select_surface_extent,
+        validate_texture_declaration, validate_texture_features,
+    };
     use ash::vk;
+
+    use crate::error::RenderError;
+    use crate::requirements::TextureRequirement;
+    use crate::scene::TextureFormat;
 
     fn extent(width: u32, height: u32) -> vk::Extent2D {
         vk::Extent2D { width, height }
@@ -142,5 +215,95 @@ mod tests {
             select_surface_extent(&capabilities, extent(1024, 768)),
             None
         );
+    }
+
+    #[test]
+    fn depth_selection_preserves_preference_and_short_circuits() {
+        let mut queries = Vec::new();
+        let selected = find_depth_format(|format| {
+            queries.push(format);
+            if format == vk::Format::D32_SFLOAT_S8_UINT {
+                vk::FormatFeatureFlags2::DEPTH_STENCIL_ATTACHMENT
+            } else {
+                vk::FormatFeatureFlags2::empty()
+            }
+        });
+
+        assert_eq!(selected, Some(vk::Format::D32_SFLOAT_S8_UINT));
+        assert_eq!(
+            queries,
+            vec![vk::Format::D32_SFLOAT, vk::Format::D32_SFLOAT_S8_UINT]
+        );
+
+        let mut queries = Vec::new();
+        let selected = find_depth_format(|format| {
+            queries.push(format);
+            vk::FormatFeatureFlags2::DEPTH_STENCIL_ATTACHMENT
+        });
+        assert_eq!(selected, Some(vk::Format::D32_SFLOAT));
+        assert_eq!(queries, vec![vk::Format::D32_SFLOAT]);
+    }
+
+    #[test]
+    fn depth_selection_rejects_when_no_candidate_is_supported() {
+        let mut queries = Vec::new();
+        let selected = find_depth_format(|format| {
+            queries.push(format);
+            vk::FormatFeatureFlags2::empty()
+        });
+
+        assert_eq!(selected, None);
+        assert_eq!(queries.len(), 3);
+    }
+
+    #[test]
+    fn validates_texture_features_without_vulkan() {
+        let format = vk::Format::R8G8B8A8_SRGB;
+        let upload_and_sampling = vk::FormatFeatureFlags2::TRANSFER_DST
+            | vk::FormatFeatureFlags2::SAMPLED_IMAGE
+            | vk::FormatFeatureFlags2::SAMPLED_IMAGE_FILTER_LINEAR;
+        let mipmap_generation = vk::FormatFeatureFlags2::TRANSFER_SRC
+            | vk::FormatFeatureFlags2::BLIT_SRC
+            | vk::FormatFeatureFlags2::BLIT_DST;
+
+        assert!(validate_texture_features(format, upload_and_sampling, false).is_ok());
+        assert!(matches!(
+            validate_texture_features(format, upload_and_sampling, true),
+            Err(RenderError::MipmapGenerationUnsupported(actual)) if actual == format
+        ));
+        assert!(matches!(
+            validate_texture_features(format, vk::FormatFeatureFlags2::empty(), false),
+            Err(RenderError::TextureFormatUnsupported(actual)) if actual == format
+        ));
+        assert!(
+            validate_texture_features(format, upload_and_sampling | mipmap_generation, true)
+                .is_ok()
+        );
+
+        let missing_linear_filter =
+            vk::FormatFeatureFlags2::TRANSFER_DST | vk::FormatFeatureFlags2::SAMPLED_IMAGE;
+        assert!(matches!(
+            validate_texture_features(format, missing_linear_filter, false),
+            Err(RenderError::TextureFormatUnsupported(actual)) if actual == format
+        ));
+    }
+
+    #[test]
+    fn validates_texture_declarations() {
+        let format = TextureFormat::Rgba8Unorm;
+        let sampled = TextureRequirement::Sampled(format);
+        let mipmapped = TextureRequirement::Mipmapped(format);
+
+        assert!(matches!(
+            validate_texture_declaration(sampled, None),
+            Err(RenderError::TextureRequirementNotDeclared(actual)) if actual == sampled
+        ));
+        assert!(validate_texture_declaration(sampled, Some(false)).is_ok());
+        assert!(matches!(
+            validate_texture_declaration(mipmapped, Some(false)),
+            Err(RenderError::TextureRequirementNotDeclared(actual)) if actual == mipmapped
+        ));
+        assert!(validate_texture_declaration(mipmapped, Some(true)).is_ok());
+        assert!(validate_texture_declaration(sampled, Some(true)).is_ok());
     }
 }
