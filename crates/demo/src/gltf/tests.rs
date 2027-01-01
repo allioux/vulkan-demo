@@ -189,7 +189,7 @@ fn loads_asymmetric_map_and_default_resources() {
     assert_eq!(floor.sampler.mag_filter, Filter::Nearest);
     assert_eq!(floor.sampler.mipmap_filter, None);
     assert_eq!(floor.sampler.address_mode, AddressMode::Repeat);
-    assert!(!floor.sampler.anisotropy);
+    assert!(floor.sampler.anisotropy);
     assert_eq!(map.materials[2].base_color_factor, [0.25, 0.45, 0.8, 1.0]);
     assert_eq!(map.materials[2].base_color_texture, 0);
 

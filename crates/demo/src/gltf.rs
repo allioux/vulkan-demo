@@ -144,18 +144,11 @@ pub(crate) fn load(path: &Path) -> Result<MapData> {
     import_document(&document, &buffers, &images)
 }
 
-fn default_sampler() -> SamplerDesc {
-    SamplerDesc {
-        anisotropy: false,
-        ..SamplerDesc::default()
-    }
-}
-
 fn default_material() -> MapMaterial {
     MapMaterial {
         base_color_factor: [1.0; 4],
         base_color_texture: 0,
-        sampler: default_sampler(),
+        sampler: SamplerDesc::default(),
     }
 }
 
@@ -217,7 +210,7 @@ fn import_textures(
     used: &[bool],
 ) -> Result<(Vec<TextureData>, Vec<SamplerDesc>, Vec<usize>)> {
     let mut textures = vec![white_texture()];
-    let mut samplers = vec![default_sampler()];
+    let mut samplers = vec![SamplerDesc::default()];
     let mut indices = vec![0; document.textures().len()];
     for texture in document.textures() {
         if !used[texture.index()] {
@@ -297,7 +290,7 @@ fn import_sampler(sampler: &Sampler<'_>, texture: usize) -> Result<SamplerDesc> 
         min_filter,
         mag_filter,
         address_mode,
-        anisotropy: false,
+        anisotropy: true,
         mipmap_filter,
         max_mip_level,
     })
@@ -364,7 +357,7 @@ fn import_materials(
                 let texture = texture_indices[info.texture().index()];
                 (texture, samplers[texture])
             }
-            None => (0, default_sampler()),
+            None => (0, SamplerDesc::default()),
         };
         materials.push(MapMaterial {
             base_color_factor,
