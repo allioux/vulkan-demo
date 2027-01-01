@@ -13,7 +13,7 @@ use crate::start;
 use crate::update::{Download, Game, Next, Settings};
 
 pub(crate) const TITLE: &str = "Dream Garden";
-const PLAY: &str = "I consent to the dream";
+const PLAY: &str = "I CONSENT TO THE DREAM";
 const SIZE: Vec2 = Vec2::new(600.0, 380.0);
 /// Where the text starts, below the face in the picture.
 const TEXT_TOP: f32 = 264.0;
@@ -268,7 +268,7 @@ impl eframe::App for Window {
                     State::Failed(error) => {
                         ui.label(error);
                         ui.add_space(12.0);
-                        if big_button(ui, "Try again") {
+                        if big_button(ui, "TRY AGAIN") {
                             self.update(ui.ctx());
                         }
                     }
