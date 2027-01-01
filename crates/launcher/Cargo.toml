@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 eframe.workspace = true
 eyre.workspace = true
+# The workspace version reads many more formats, which would make the launcher larger.
+image = { version = "0.25.8", default-features = false, features = ["jpeg"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

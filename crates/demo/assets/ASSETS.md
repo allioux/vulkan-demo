@@ -47,6 +47,10 @@ format as `reactor_painted_lightmapped.glb`. The light has no highlights or
 reflections, because those depend on the viewer. The sounds are listed in
 `tools/dream-garden-map/world.py`.
 
+The launcher's background, `crates/launcher/assets/garden.jpg`, is a picture of
+this map rendered by the same tools. Its font, Rakkas, is used under the SIL
+Open Font License in `crates/launcher/assets/rakkas-license.txt`.
+
 ## Collisions
 
 Players collide with the nodes that have the custom property `collision: true`,
