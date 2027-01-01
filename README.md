@@ -1,6 +1,6 @@
 # Engine
 
-A Vulkan 1.4 rendering engine in Rust, with a demo that flies through a map.
+A Vulkan 1.4 rendering engine in Rust, with a demo that lets you walk around a surreal garden at night.
 
 ![Flying through Dream Garden, a surreal garden at night with giant heads.](/images/dream-garden.webp)
 
