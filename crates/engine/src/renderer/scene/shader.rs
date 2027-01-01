@@ -7,7 +7,8 @@ use rspirv::spirv;
 
 use crate::error::{ReflectionError, RenderError, Result};
 use crate::scene::{
-    BASE_COLOR_PUSH_CONSTANT_OFFSET, ShaderInterface, ShaderSource, ShaderStage, Vertex,
+    BASE_COLOR_PUSH_CONSTANT_OFFSET, LIGHTMAP_DESCRIPTOR_BINDING, ShaderInterface, ShaderSource,
+    ShaderStage, Vertex,
 };
 
 use super::frame_data::{CameraUniform, MaterialPushConstants, ModelPushConstants};
@@ -23,7 +24,7 @@ const DESCRIPTOR_SET: u32 = 0;
 
 pub(crate) struct ShaderLayout {
     pub(crate) interface: ShaderInterface,
-    pub(crate) vertex_binding: vk::VertexInputBindingDescription,
+    pub(crate) vertex_bindings: Vec<vk::VertexInputBindingDescription>,
     pub(crate) vertex_attributes: Vec<vk::VertexInputAttributeDescription>,
     pub(crate) descriptor_bindings: Vec<vk::DescriptorSetLayoutBinding<'static>>,
     pub(crate) push_constant_ranges: Vec<vk::PushConstantRange>,
@@ -31,22 +32,45 @@ pub(crate) struct ShaderLayout {
 
 impl ShaderLayout {
     pub(crate) fn new(interface: ShaderInterface) -> Self {
-        match interface {
-            ShaderInterface::TexturedMaterial => Self {
-                interface,
-                vertex_binding: vertex_binding_description(),
-                vertex_attributes: vertex_attribute_descriptions(),
-                descriptor_bindings: descriptor_set_layout_bindings().into_iter().collect(),
-                push_constant_ranges: push_constant_ranges().into_iter().collect(),
-            },
+        let (vertex_bindings, vertex_attributes, descriptor_bindings) = match interface {
+            ShaderInterface::TexturedMaterial => (
+                vec![vertex_binding_description(0, size_of::<Vertex>())],
+                vertex_attribute_descriptions(),
+                descriptor_set_layout_bindings(false),
+            ),
+            ShaderInterface::LightmappedMaterial => {
+                let mut attributes = vertex_attribute_descriptions();
+                attributes.push(
+                    vk::VertexInputAttributeDescription::default()
+                        .binding(1)
+                        .location(3)
+                        .format(vk::Format::R32G32_SFLOAT)
+                        .offset(0),
+                );
+                (
+                    vec![
+                        vertex_binding_description(0, size_of::<Vertex>()),
+                        vertex_binding_description(1, size_of::<[f32; 2]>()),
+                    ],
+                    attributes,
+                    descriptor_set_layout_bindings(true),
+                )
+            }
+        };
+        Self {
+            interface,
+            vertex_bindings,
+            vertex_attributes,
+            descriptor_bindings,
+            push_constant_ranges: push_constant_ranges().into_iter().collect(),
         }
     }
 }
 
-fn vertex_binding_description() -> vk::VertexInputBindingDescription {
+fn vertex_binding_description(binding: u32, stride: usize) -> vk::VertexInputBindingDescription {
     vk::VertexInputBindingDescription::default()
-        .binding(0)
-        .stride(size_of::<Vertex>() as u32)
+        .binding(binding)
+        .stride(stride as u32)
         .input_rate(vk::VertexInputRate::VERTEX)
 }
 
@@ -70,8 +94,10 @@ fn vertex_attribute_descriptions() -> Vec<vk::VertexInputAttributeDescription> {
     ]
 }
 
-fn descriptor_set_layout_bindings() -> [vk::DescriptorSetLayoutBinding<'static>; 2] {
-    [
+fn descriptor_set_layout_bindings(
+    lightmapped: bool,
+) -> Vec<vk::DescriptorSetLayoutBinding<'static>> {
+    let mut bindings = vec![
         vk::DescriptorSetLayoutBinding::default()
             .binding(0)
             .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
@@ -82,7 +108,17 @@ fn descriptor_set_layout_bindings() -> [vk::DescriptorSetLayoutBinding<'static>;
             .descriptor_count(1)
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-    ]
+    ];
+    if lightmapped {
+        bindings.push(
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(LIGHTMAP_DESCRIPTOR_BINDING)
+                .descriptor_count(1)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        );
+    }
+    bindings
 }
 
 fn push_constant_ranges() -> [vk::PushConstantRange; 2] {
@@ -300,15 +336,17 @@ fn validate_descriptor_bindings(
         }
 
         let valid_resource = match (layout.interface, expected.descriptor_type) {
-            (ShaderInterface::TexturedMaterial, vk::DescriptorType::UNIFORM_BUFFER) => {
-                actual.block.as_ref().is_some_and(is_canonical_camera_block)
-            }
-            (ShaderInterface::TexturedMaterial, vk::DescriptorType::COMBINED_IMAGE_SAMPLER) => {
-                actual
-                    .image
-                    .as_ref()
-                    .is_some_and(is_canonical_sampled_image)
-            }
+            (
+                ShaderInterface::TexturedMaterial | ShaderInterface::LightmappedMaterial,
+                vk::DescriptorType::UNIFORM_BUFFER,
+            ) => actual.block.as_ref().is_some_and(is_canonical_camera_block),
+            (
+                ShaderInterface::TexturedMaterial | ShaderInterface::LightmappedMaterial,
+                vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            ) => actual
+                .image
+                .as_ref()
+                .is_some_and(is_canonical_sampled_image),
             _ => false,
         };
         if !valid_resource {
@@ -337,12 +375,18 @@ fn validate_push_constants(
 
     for (block, range) in actual.iter().zip(expected) {
         let valid = match (layout.interface, stage) {
-            (ShaderInterface::TexturedMaterial, ShaderStage::Vertex) => {
+            (
+                ShaderInterface::TexturedMaterial | ShaderInterface::LightmappedMaterial,
+                ShaderStage::Vertex,
+            ) => {
                 range.offset == 0
                     && has_usize_value(Some(range.size), size_of::<ModelPushConstants>())
                     && is_canonical_model_push_constant_block(block)
             }
-            (ShaderInterface::TexturedMaterial, ShaderStage::Fragment) => {
+            (
+                ShaderInterface::TexturedMaterial | ShaderInterface::LightmappedMaterial,
+                ShaderStage::Fragment,
+            ) => {
                 range.offset == BASE_COLOR_PUSH_CONSTANT_OFFSET
                     && has_usize_value(Some(range.size), size_of::<MaterialPushConstants>())
                     && is_canonical_material_push_constant_block(block)

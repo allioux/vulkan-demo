@@ -11,6 +11,7 @@ use crate::scene::{ShaderInterface, ShaderSet, ShaderStage};
 use super::shader::{ReflectionModule, ShaderLayout, validate_shader};
 
 pub(crate) struct GpuProgram {
+    interface: ShaderInterface,
     // The pipeline and descriptor sets retain the layouts they reference.
     pipeline: Pipeline,
     pipeline_layout: Arc<PipelineLayout>,
@@ -37,7 +38,7 @@ impl GpuProgram {
             let frag_module = create_shader_module(base, frag_code)?;
 
             let vertex_input_info = vk::PipelineVertexInputStateCreateInfo::default()
-                .vertex_binding_descriptions(std::slice::from_ref(&layout.vertex_binding))
+                .vertex_binding_descriptions(&layout.vertex_bindings)
                 .vertex_attribute_descriptions(&layout.vertex_attributes);
             let shader_stages_info = [
                 vk::PipelineShaderStageCreateInfo::default()
@@ -84,11 +85,16 @@ impl GpuProgram {
             );
 
             Ok(Self {
+                interface,
                 pipeline,
                 pipeline_layout,
                 descriptor_set_layout,
             })
         }
+    }
+
+    pub(crate) fn interface(&self) -> ShaderInterface {
+        self.interface
     }
 
     pub(crate) fn descriptor_set_layout(&self) -> &Arc<DescriptorSetLayout> {

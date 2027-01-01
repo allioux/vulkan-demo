@@ -1,12 +1,14 @@
 """Build, light and bake the reactor map. See README.md for usage."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import bpy
@@ -34,8 +36,18 @@ ap.add_argument("--texels", type=float, default=45, help="texels per metre")
 ap.add_argument("--samples", type=int, default=48)
 ap.add_argument("--exposure", type=float, default=1.3)
 ap.add_argument("--reuse", action="store_true", help="reuse finished passes")
+ap.add_argument("--lightmapped", type=Path,
+                help="map with repeating textures and separate lightmaps; "
+                "also writes a .json manifest next to it")
+ap.add_argument("--reference", nargs="+", metavar="VIEW",
+                help="render named views of the --lightmapped map and of the "
+                "released map into reference/ next to it")
 args = ap.parse_args(sys.argv[sys.argv.index("--") + 1:])
 PAINTED = args.style == "painted"
+if args.lightmapped and not PAINTED:
+    ap.error("--lightmapped needs --style painted")
+if args.reference and not args.lightmapped:
+    ap.error("--reference needs --lightmapped")
 args.work.mkdir(parents=True, exist_ok=True)
 
 # name: (image, metres per repeat, mean albedo, saturation kept, panels, wear)
@@ -563,14 +575,18 @@ def smooth_thin(clean, raw, index, limit=20, reach=6):
 
 
 def tonemap(x):
-    """ACES-style curve with a little highlight desaturation, sRGB output."""
+    """The curve below, as sRGB."""
+    return srgb(curve(x))
+
+
+def curve(x):
+    """ACES-style curve with a little highlight desaturation, linear."""
     x = x + np.maximum(x.max(-1, keepdims=True) - 1.5, 0) * .06
     x = x * .72
     if PAINTED:  # Contrast around mid-grey, applied to luminance.
         lum = np.maximum(x.max(-1, keepdims=True), 1e-5)
         x = x * np.clip((lum / .18) ** .3, .4, 1.15)
-    x = x * (2.51 * x + .03) / (x * (2.43 * x + .59) + .14)
-    return srgb(x)
+    return x * (2.51 * x + .03) / (x * (2.43 * x + .59) + .14)
 
 
 def srgb(a):
@@ -587,7 +603,7 @@ def bake_unlit():
     """Lighting-free textures: albedo, tangent-space normal and emission."""
     normal = bake("NORMAL", 4, "normal")
     emis = bake("EMIT", 1, "emit")
-    albedo = bake("DIFFUSE", 32 if PAINTED else 12, "albedo", passes=("COLOR",))
+    albedo = bake_albedo()
     for i in range(n_atlas):
         e = np.load(emis[i]).astype(np.float32)
         yield {"base": to_bytes(srgb(np.load(albedo[i]).astype(np.float32))),
@@ -596,25 +612,32 @@ def bake_unlit():
                    e.max(-1, keepdims=True), 1)))}
 
 
-def bake_lit():
-    emis = bake("EMIT", 1, "emit")
-    albedo = bake("DIFFUSE", 32 if PAINTED else 12, "albedo", passes=("COLOR",))
+LIGHT_LIMIT = 5  # Painted light approaches this value close to a lamp.
+AMBIENT = .035 if PAINTED else .012
+
+
+def bake_albedo():
+    return bake("DIFFUSE", 32 if PAINTED else 12, "albedo", passes=("COLOR",))
+
+
+def bake_light(albedo):
+    """Yield the light reaching each atlas: exposure and ambient included."""
+    clean = [args.work / f"clean{i}.npy" for i in range(n_atlas)]
     images = []
-    for i, f in enumerate(albedo):
-        im = bpy.data.images.new(f"albedo_tex{i}", args.atlas, args.atlas,
-                                 float_buffer=False)
-        im.colorspace_settings.name = "sRGB"
-        a = np.clip(np.load(f).astype(np.float32), 0, 1)
-        rgba = np.ones((args.atlas, args.atlas, 4), np.float32)
-        rgba[..., :3] = srgb(a)
-        im.pixels.foreach_set(rgba.ravel())
-        im.pack()
-        images.append(im)
-    light = bake("DIFFUSE", args.samples, "light", images,
-                 ("DIRECT", "INDIRECT"))
-    rng = np.random.default_rng(1)
-    for i in range(n_atlas):
-        cache = args.work / f"clean{i}.npy"
+    if not (args.reuse and all(f.exists() for f in clean)):
+        for i, f in enumerate(albedo):
+            im = bpy.data.images.new(f"albedo_tex{i}", args.atlas, args.atlas,
+                                     float_buffer=False)
+            im.colorspace_settings.name = "sRGB"
+            a = np.clip(np.load(f).astype(np.float32), 0, 1)
+            rgba = np.ones((args.atlas, args.atlas, 4), np.float32)
+            rgba[..., :3] = srgb(a)
+            im.pixels.foreach_set(rgba.ravel())
+            im.pack()
+            images.append(im)
+        light = bake("DIFFUSE", args.samples, "light", images,
+                     ("DIRECT", "INDIRECT"))
+    for i, cache in enumerate(clean):
         if args.reuse and cache.exists():
             lm = np.load(cache).astype(np.float32)
         else:
@@ -622,12 +645,23 @@ def bake_lit():
             lm = smooth_thin(denoise(raw, f"light{i}"), raw, i)
             np.save(cache, lm.astype(np.float16))
         if PAINTED:  # Roll off surfaces close to a lamp instead of clipping.
-            lm = lm / (1 + lm.max(-1, keepdims=True) / 5)
+            lm = lm / (1 + lm.max(-1, keepdims=True) / LIGHT_LIMIT)
+        yield lm * args.exposure + AMBIENT
+
+
+def compress(e):
+    """Compress visible lamps so that they keep their hue."""
+    return e * (2.4 / (2.4 + e.max(-1, keepdims=True)))
+
+
+def bake_lit():
+    emis = bake("EMIT", 1, "emit")
+    albedo = bake_albedo()
+    rng = np.random.default_rng(1)
+    for i, lm in enumerate(bake_light(albedo)):
         a = np.load(albedo[i]).astype(np.float32)
         e = np.load(emis[i]).astype(np.float32)
-        # Compress visible lamps so that they keep their hue.
-        e *= 2.4 / (2.4 + e.max(-1, keepdims=True))
-        rgb = tonemap(a * (lm * args.exposure + (.035 if PAINTED else .012)) + e)
+        rgb = tonemap(a * lm + compress(e))
         rgb = rgb * 255 + rng.random(rgb.shape[:2])[..., None]
         log("composited", i)
         yield {"base": np.flipud(np.clip(rgb, 0, 255).astype(np.uint8))}
@@ -755,14 +789,20 @@ class Glb:
                               "source": len(g["images"]) - 1})
         return {"index": len(g["textures"]) - 1}
 
-    def mesh(self, name, material, co, tex, tri, frames=None):
-        """`tex` has its origin at the bottom left, as in Blender."""
+    def mesh(self, name, material, co, tex, tri, frames=None, light_uv=None):
+        """UVs have their origin at the bottom left, as in Blender."""
         g = self.g
-        tex = np.asarray(tex, np.float32).copy()
-        tex[:, 1] = 1 - tex[:, 1]
+
+        def flipped(a):
+            a = np.asarray(a, np.float32).copy()
+            a[:, 1] = 1 - a[:, 1]
+            return self.accessor(a, "VEC2", 34962)
+
         attributes = {
             "POSITION": self.accessor(y_up(co), "VEC3", 34962, True),
-            "TEXCOORD_0": self.accessor(tex, "VEC2", 34962)}
+            "TEXCOORD_0": flipped(tex)}
+        if light_uv is not None:
+            attributes["TEXCOORD_1"] = flipped(light_uv)
         if frames:
             nrm, tan, w = frames
             attributes["NORMAL"] = self.accessor(y_up(nrm), "VEC3", 34962)
@@ -976,6 +1016,406 @@ def export_tiled(path):
     glb.write(path)
 
 
+# -- lightmaps -------------------------------------------------------------
+LIGHT_SCALE = LIGHT_LIMIT * args.exposure + AMBIENT  # Above any baked light.
+RELEASED = (Path(__file__).resolve().parents[2]
+            / "crates/demo/assets/reactor_painted_lit.glb")
+
+
+def linear(a):
+    return np.where(a < .04045, a / 12.92, ((a + .055) / 1.055) ** 2.4)
+
+
+def png(rgb):
+    """Lossless 8-bit RGB PNG with the usual per-row filter choice."""
+    h, w = rgb.shape[:2]
+    x = np.zeros((h + 1, w * 3 + 3), np.int16)
+    x[1:, 3:] = rgb.reshape(h, -1)
+    rows = []
+    for y in range(1, h + 1):
+        cur, a, b, c = x[y, 3:], x[y, :-3], x[y - 1, 3:], x[y - 1, :-3]
+        pa, pb, pc = np.abs(b - c), np.abs(a - c), np.abs(a + b - 2 * c)
+        paeth = np.where((pa <= pb) & (pa <= pc), a, np.where(pb <= pc, b, c))
+        tried = np.stack([cur, cur - a, cur - b, cur - (a + b) // 2,
+                          cur - paeth]).astype(np.uint8)
+        best = int(np.abs(tried.view(np.int8).astype(np.int32)).sum(1).argmin())
+        rows.append(bytes([best]) + tried[best].tobytes())
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+            + chunk(b"IEND", b""))
+
+
+def lightmap_codes(light, index, rng):
+    """Encode one page: sRGB of light / LIGHT_SCALE, dithered, top row first.
+
+    Texels that no lightmapped island can sample hold plain ambient light.
+    """
+    used = np.zeros(light.shape[:2], bool)
+    for isl, (atlas, px) in zip(islands, placed):
+        if atlas == index and isl.mat not in LIGHTS and isl.mat != "screen":
+            x0, y0 = np.floor(px.min(0) * args.atlas + 1e-6).astype(int) - 4
+            x1, y1 = np.floor(px.max(0) * args.atlas + 1e-6).astype(int) + 5
+            used[max(y0, 0):y1, max(x0, 0):x1] = True
+    top = float(light[used].max())
+    assert top < LIGHT_SCALE, f"light {top} exceeds {LIGHT_SCALE}"
+    dither = rng.random(used.shape)[..., None]
+    codes = np.floor(srgb(light / LIGHT_SCALE) * 255 + dither)
+    codes[~used] = np.round(srgb(np.array(AMBIENT / LIGHT_SCALE)) * 255)
+    log(f"lightmap {index}: {used.mean():.0%} used, "
+        f"light {light[used].min():.3f} to {top:.3f}")
+    return np.flipud(np.clip(codes, 0, 255).astype(np.uint8))
+
+
+def export_lightmapped(path):
+    """One mesh per surface and atlas; see README.md for the format."""
+    glb = Glb()
+    unlit = {"extensions": {"KHR_materials_unlit": {}}}
+    groups = {}
+    for isl, (atlas, px) in zip(islands, placed):
+        own = isl.mat in LIGHTS or isl.mat == "screen"
+        key = (isl.mat, None if own else atlas)
+        groups.setdefault(key, []).append((isl, px))
+    rng = np.random.default_rng(1)
+    pages = [glb.texture(png(lightmap_codes(lm, i, rng)), f"lightmap{i}")
+             for i, lm in enumerate(bake_light(bake_albedo()))]
+    bases = {"sign": glb.texture((args.textures / "decals.png").read_bytes(),
+                                 "decals")}
+    for (name, page), members in sorted(groups.items(), key=lambda g: (
+            n_atlas if g[0][1] is None else g[0][1], g[0][0])):
+        pbr = {"metallicFactor": 0}
+        material = {"pbrMetallicRoughness": pbr, **unlit}
+        metres = 1.0
+        if name in LIGHTS:
+            color, power = LIGHTS[name]
+            shown = np.clip(curve(compress(np.array(color) * power)), 0, 1)
+            pbr["baseColorFactor"] = [*shown.tolist(), 1]
+        elif name == "screen":
+            sheet = load_pixels("decals.png", 1024, True)
+            pbr["baseColorTexture"] = glb.texture(
+                png(to_bytes(tonemap(compress(sheet * 2.6)))), "screens")
+        else:
+            if name != "sign":
+                metres = palette.PAINTED[name][1]
+                if name not in bases:
+                    bases[name] = glb.texture(
+                        (args.textures / f"paint_{name}.jpg").read_bytes(),
+                        name, True)
+            pbr["baseColorTexture"] = bases[name]
+            material["extras"] = {"lightmap": {
+                "version": 1, "texture": pages[page]["index"], "texCoord": 1,
+                "scale": LIGHT_SCALE, "encoding": "srgb8-scaled-linear"}}
+        co, tex, light_uv, tri = [], [], [], []
+        for isl, px in members:
+            tri.extend(triangles(isl, len(co)))
+            co.extend(tuple(c) for c in isl.co)
+            tex.extend(isl.src or metric_uv(isl) / metres)
+            light_uv.extend(px)
+        glb.mesh(name if page is None else f"{name}.{page}", material, co, tex,
+                 tri, light_uv=None if page is None else light_uv)
+    glb.backdrop()
+    glb.write(path)
+
+
+class ReadGlb:
+    """Just enough of a reader to check and render the maps written here."""
+
+    def __init__(self, path):
+        data = path.read_bytes()
+        n, = struct.unpack_from("<I", data, 12)
+        self.g, self.blob = json.loads(data[20:20 + n]), data[28 + n:]
+        self.cache = {}
+
+    def bytes(self, view):
+        v = self.g["bufferViews"][view]
+        start = v.get("byteOffset", 0)
+        return self.blob[start:start + v["byteLength"]]
+
+    def array(self, index):
+        a = self.g["accessors"][index]
+        kind = {5126: np.float32, 5125: np.uint32}[a["componentType"]]
+        data = np.frombuffer(self.bytes(a["bufferView"]), kind)
+        return data.reshape(a["count"], -1)
+
+    def texels(self, texture):
+        """Decoded 8-bit RGB, top row first."""
+        if texture not in self.cache:
+            im = self.g["images"][self.g["textures"][texture]["source"]]
+            path = args.work / f"decode.{im['mimeType'][6:]}"
+            path.write_bytes(self.bytes(im["bufferView"]))
+            loaded = bpy.data.images.load(str(path))
+            w, h = loaded.size
+            px = np.empty(w * h * 4, np.float32)
+            loaded.pixels.foreach_get(px)
+            bpy.data.images.remove(loaded)
+            path.unlink()
+            self.cache[texture] = to_bytes(px.reshape(h, w, 4)[..., :3])
+        return self.cache[texture]
+
+    def repeats(self, texture):
+        sampler = self.g["textures"][texture]["sampler"]
+        return self.g["samplers"][sampler]["wrapS"] == 10497
+
+    def sample(self, texture, uv):
+        """Bilinear, in linear light, from the full-size image."""
+        tex = self.texels(texture)
+        size = np.array(tex.shape[1::-1])
+        at = np.asarray(uv, np.float64) * size - .5
+        i = np.floor(at).astype(int)
+        f = at - i
+        out = np.zeros(3)
+        for dy in (0, 1):
+            for dx in (0, 1):
+                j = i + (dx, dy)
+                j = j % size if self.repeats(texture) else \
+                    np.clip(j, 0, size - 1)
+                weight = (f[0] if dx else 1 - f[0]) * (f[1] if dy else 1 - f[1])
+                out += weight * linear(tex[j[1], j[0]] / 255.)
+        return out
+
+
+def probes(glb):
+    """Expected shader results at points inside large triangles."""
+    found = []
+    for mesh in glb.g["meshes"]:
+        prim = mesh["primitives"][0]
+        mat = glb.g["materials"][prim["material"]]
+        pbr = mat["pbrMetallicRoughness"]
+        lightmap = mat.get("extras", {}).get("lightmap")
+        if not lightmap and "baseColorTexture" in pbr and \
+                mesh["name"] != "screen":
+            continue
+        att = prim["attributes"]
+        tri = glb.array(prim["indices"]).reshape(-1, 3)
+        co = glb.array(att["POSITION"])[tri].astype(np.float64)
+        area = np.linalg.norm(np.cross(co[:, 1] - co[:, 0],
+                                       co[:, 2] - co[:, 0]), axis=1) / 2
+        t = int(area.argmax())
+        x, y, z = co[t].mean(0)
+        uv0 = glb.array(att["TEXCOORD_0"])[tri[t]].mean(0, np.float64)
+        probe = {"mesh": mesh["name"], "triangle": t,
+                 "position_gltf": [x, y, z], "position_engine": [x, -z, y],
+                 "uv0": uv0.tolist()}
+        base = np.array(pbr.get("baseColorFactor", [1, 1, 1, 1])[:3], float)
+        if "baseColorTexture" in pbr:
+            base = base * glb.sample(pbr["baseColorTexture"]["index"], uv0)
+        final = base
+        if lightmap:
+            uv1 = glb.array(att["TEXCOORD_1"])[tri[t]].mean(0, np.float64)
+            light, wrong = (glb.sample(lightmap["texture"], p)
+                            * lightmap["scale"]
+                            for p in (uv1, (uv1[0], 1 - uv1[1])))
+            if np.abs(wrong / light - 1).max() < .25:
+                continue  # This point would not reveal a flipped V.
+            final = np.clip(curve(base * light), 0, 1)
+            probe.update(uv1=uv1.tolist(), lightmap_texture=lightmap["texture"],
+                         light=light.tolist())
+        probe.update(base_linear=base.tolist(), final_linear=final.tolist(),
+                     final_srgb8=np.round(srgb(final) * 255).astype(int)
+                     .tolist())
+        found.append((lightmap["texture"] if lightmap else -1,
+                      float(area[t]), probe))
+    # The largest four of each page, two lamps and the screens.
+    picked = []
+    for page in sorted({p for p, _, _ in found}):
+        ranked = sorted((f for f in found if f[0] == page),
+                        key=lambda f: (f[2]["mesh"] != "screen", -f[1]))
+        picked += [p for _, _, p in ranked[:3 if page < 0 else 4]]
+    return picked
+
+
+def render_reference(path, names, folder, suffix=""):
+    """Render a written map with the runtime formula and no extra light."""
+    glb = ReadGlb(path)
+    sc = bpy.data.scenes.new("reference")
+    sc.render.engine = "CYCLES"
+    sc.cycles.device = scene.cycles.device
+    sc.cycles.samples, sc.cycles.use_denoising = 64, False
+    sc.cycles.use_adaptive_sampling = False
+    sc.cycles.pixel_filter_type, sc.cycles.max_bounces = "BOX", 0
+    sc.view_settings.view_transform = "Standard"
+    sc.render.resolution_x, sc.render.resolution_y = 1280, 720
+    sc.render.resolution_percentage = 100
+    sc.render.dither_intensity = 0
+    sc.render.image_settings.file_format = "PNG"
+    sc.render.image_settings.color_mode = "RGB"
+    images = {}
+
+    def texture(n, index, layer):
+        if index not in images:
+            # Cycles would filter 8-bit images before decoding them.
+            tex = glb.texels(index)
+            h, w = tex.shape[:2]
+            im = bpy.data.images.new(f"t{index}", w, h, float_buffer=True)
+            im.colorspace_settings.name = "Non-Color"
+            rgba = np.ones((h, w, 4), np.float32)
+            rgba[..., :3] = linear(np.arange(256) / 255.)[np.flipud(tex)]
+            im.pixels.foreach_set(rgba.ravel())
+            im.update()
+            images[index] = im
+            del glb.cache[index]
+        return n.new("TexImage", (uv(n, layer),), image=images[index],
+                     extension="REPEAT" if glb.repeats(index) else "EXTEND")
+
+    def curve_nodes(n, x):
+        def vec(op, *v):
+            return n.new("VectorMath", [
+                (a,) * 3 if isinstance(a, (int, float)) else a for a in v],
+                operation=op)
+
+        def top(v):
+            r, g, b = (n.new("SeparateXYZ", (v,), out=i) for i in range(3))
+            return n.math("MAXIMUM", r, n.math("MAXIMUM", g, b))
+
+        x = vec("ADD", x, n.math("MULTIPLY", n.math(
+            "MAXIMUM", n.math("SUBTRACT", top(x), 1.5), 0.), .06))
+        x = vec("MULTIPLY", x, .72)
+        gain = n.math("POWER", n.math("DIVIDE", n.math(
+            "MAXIMUM", top(x), 1e-5), .18), .3)
+        x = vec("MULTIPLY", x, n.math("MINIMUM", n.math(
+            "MAXIMUM", gain, .4), 1.15))
+        above = vec("MULTIPLY", x, vec("MULTIPLY_ADD", x, 2.51, .03))
+        below = vec("MULTIPLY_ADD", x, vec("MULTIPLY_ADD", x, 2.43, .59), .14)
+        return vec("MINIMUM", vec("MAXIMUM", vec("DIVIDE", above, below), 0), 1)
+
+    for mesh in glb.g["meshes"]:
+        prim = mesh["primitives"][0]
+        mat = glb.g["materials"][prim["material"]]
+        pbr = mat["pbrMetallicRoughness"]
+        lightmap = mat.get("extras", {}).get("lightmap")
+        tri = glb.array(prim["indices"]).reshape(-1, 3)
+        co = glb.array(prim["attributes"]["POSITION"])
+        me = bpy.data.meshes.new(mesh["name"])
+        me.from_pydata(np.stack([co[:, 0], -co[:, 2], co[:, 1]], 1).tolist(),
+                       [], tri.tolist())
+        for i in range(2 if lightmap else 1):
+            tex = glb.array(prim["attributes"][f"TEXCOORD_{i}"]).copy()
+            tex[:, 1] = 1 - tex[:, 1]
+            me.uv_layers.new(name=f"uv{i}").uv.foreach_set(
+                "vector", tex[tri.ravel()].ravel())
+        n = Nodes(f"reference.{mesh['name']}")
+        color = tuple(pbr.get("baseColorFactor", (1, 1, 1, 1))[:3])
+        if "baseColorTexture" in pbr:
+            color = n.mul(texture(n, pbr["baseColorTexture"]["index"], "uv0"),
+                          color)
+        if lightmap:
+            light = n.mul(texture(n, lightmap["texture"], "uv1"),
+                          (lightmap["scale"],) * 3)
+            color = curve_nodes(n, n.mul(color, light))
+        if isinstance(color, tuple):
+            color = (*color, 1)
+        n.mat.cycles.emission_sampling = "NONE"
+        me.materials.append(n.output(n.new("Emission", (color, 1))))
+        sc.collection.objects.link(bpy.data.objects.new(mesh["name"], me))
+    cam = bpy.data.objects.new("view", bpy.data.cameras.new("view"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    cam.data.sensor_fit, cam.data.angle = "VERTICAL", math.radians(55)
+    cam.data.clip_end = 1000
+    for name in names:
+        eye, target = map(Vector, VIEWS[name])
+        cam.location = eye
+        cam.rotation_euler = (target - eye).to_track_quat("-Z", "Y").to_euler()
+        sc.render.filepath = str((folder / f"{name}{suffix}.png").resolve())
+        bpy.ops.render.render(write_still=True, scene=sc.name)
+        log("reference", sc.render.filepath)
+    bpy.data.scenes.remove(sc)
+    for im in images.values():
+        bpy.data.images.remove(im)
+
+
+def write_manifest(path, views):
+    """Everything a reader needs to check its import, next to the map."""
+    glb = ReadGlb(path)
+    g = glb.g
+    textures = []
+    for i, t in enumerate(g["textures"]):
+        im = g["images"][t["source"]]
+        h, w = glb.texels(i).shape[:2]
+        levels = [max(w >> n, 1) * max(h >> n, 1)
+                  for n in range(max(w, h).bit_length())]
+        textures.append({
+            "index": i, "name": im["name"], "mime": im["mimeType"],
+            "width": w, "height": h, "sampler": t["sampler"],
+            "file_bytes": g["bufferViews"][im["bufferView"]]["byteLength"],
+            "rgba8_bytes_full_mips": 4 * sum(levels)})
+    lit = [bool(m.get("extras", {}).get("lightmap")) for m in g["materials"]]
+    prims = [p for m in g["meshes"] for p in m["primitives"]]
+    data = path.read_bytes()
+    manifest = {
+        "version": 1,
+        "map": {"file": path.name, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest()},
+        "bake": {"style": args.style, "samples": args.samples,
+                 "exposure": args.exposure, "atlas": args.atlas,
+                 "texels_per_metre": args.texels, "pages": n_atlas,
+                 "reused_cache": args.reuse},
+        "encoding": {
+            "name": "srgb8-scaled-linear", "scale": LIGHT_SCALE,
+            "light": f"rolled_off_light * {args.exposure} + {AMBIENT}",
+            "stored": "srgb(light / scale), 8 bit, dithered by one code",
+            "decoded": "srgb_to_linear(texel) * scale",
+            "includes": ["exposure", "roll-off", "ambient",
+                         "normal-map shading"]},
+        "shading": {
+            "lightmapped":
+                "tonemap(base * baseColorFactor.rgb * lightmap * scale)",
+            "unlit": "base * baseColorFactor.rgb; already tonemapped",
+            "output": "linear; the sRGB render target encodes once"},
+        "tonemap": {
+            "channel": "largest", "desaturate_above": 1.5,
+            "desaturate": .06, "gain": .72, "contrast_floor": 1e-5,
+            "contrast_pivot": .18, "contrast_power": .3,
+            "contrast_range": [.4, 1.15],
+            "curve": {"a": 2.51, "b": .03, "c": 2.43, "d": .59, "e": .14},
+            "formula": "x * (a*x + b) / (x * (c*x + d) + e), clamped to 0..1"},
+        "uv": {"origin": "top left, as glTF; do not flip",
+               "TEXCOORD_0": "base color, repeats",
+               "TEXCOORD_1": "lightmap; lightmapped primitives only"},
+        "samplers": {
+            "base": "sRGB, repeat, trilinear, anisotropic, all mips",
+            "signs_screens_backdrop":
+                "sRGB, clamp, trilinear, anisotropic, maxMipLevel 1",
+            "lightmap":
+                "sRGB, clamp, trilinear, NOT anisotropic, maxMipLevel 1"},
+        "counts": {
+            "primitives": len(prims),
+            "lightmapped": sum(lit[p["material"]] for p in prims),
+            "unlit": sum(not lit[p["material"]] for p in prims),
+            "materials": len(g["materials"]), "textures": len(textures),
+            "triangles": sum(g["accessors"][p["indices"]]["count"] // 3
+                             for p in prims),
+            "vertices": sum(
+                g["accessors"][p["attributes"]["POSITION"]]["count"]
+                for p in prims)},
+        "textures": textures,
+        "cameras": {
+            "space": "engine, z up", "vertical_fov_degrees": 55,
+            "width": 1280, "height": 720, "views": {
+                v: {"eye": list(VIEWS[v][0]), "target": list(VIEWS[v][1])}
+                for v in views}},
+        "references": {
+            "files": [f"reference/{v}{s}.png" for v in views
+                      for s in ("", "_released")],
+            "released_sha256": hashlib.sha256(
+                RELEASED.read_bytes()).hexdigest(),
+            "note": "Cycles, 64 box-filtered samples per pixel averaged after "
+                    "the tonemap, no mips; not pixel-exact with MSAA"},
+        "probes": {
+            "note": "Bilinear sample of mip level 0 in linear light. Allow "
+                    "0.5% for light and 3 codes for final_srgb8: JPEG "
+                    "decoders differ slightly.",
+            "points": probes(glb)}}
+    out = path.with_suffix(".json")
+    out.write_text(json.dumps(manifest, indent=1) + "\n")
+    log("wrote", out, json.dumps(manifest["counts"]))
+
+
 if args.preview is not None:
     preview(args.preview)
 if args.tiled:
@@ -986,5 +1426,17 @@ if args.output:
     # The unlit export has just baked albedo and emission; do not repeat it.
     args.reuse = args.reuse or bool(args.unlit)
     export(args.output, bake_lit(), lit=True)
+if args.lightmapped:
+    # Any bake above has left its passes in the work directory.
+    args.reuse = args.reuse or bool(args.output)
+    args.lightmapped.parent.mkdir(parents=True, exist_ok=True)
+    export_lightmapped(args.lightmapped)
+    views = args.reference or []
+    if views:
+        folder = args.lightmapped.parent / "reference"
+        folder.mkdir(exist_ok=True)
+        render_reference(args.lightmapped, views, folder)
+        render_reference(RELEASED, views, folder, "_released")
+    write_manifest(args.lightmapped, views)
 sys.stdout.flush()
 os._exit(0)

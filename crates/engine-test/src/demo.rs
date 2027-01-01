@@ -2,9 +2,9 @@ use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
 
 use engine::{
-    Camera, Filter, FrameStatus, MaterialDesc, MaterialId, MeshData, MeshId, ObjectDesc,
-    RenderError, Renderer, RendererConfig, RendererRequirements, SamplerDesc, Scene,
-    ShaderInterface, ShaderProgramId, ShaderSet, ShaderSource, TextureData, TextureFormat,
+    AddressMode, Camera, Filter, FrameStatus, LightmapDesc, MaterialDesc, MaterialId, MeshData,
+    MeshId, ObjectDesc, RenderError, Renderer, RendererConfig, RendererRequirements, SamplerDesc,
+    Scene, ShaderInterface, ShaderProgramId, ShaderSet, ShaderSource, TextureData, TextureFormat,
     TextureId, TextureRequirement, Transform, Vertex,
 };
 use eyre::{Result as EyreResult, eyre};
@@ -59,6 +59,19 @@ fn demo_shaders() -> ShaderSet {
     }
 }
 
+fn lightmapped_demo_shaders() -> ShaderSet {
+    ShaderSet {
+        vertex: ShaderSource::new(
+            include_bytes!(concat!(env!("OUT_DIR"), "/lightmapped_vert.spv")).to_vec(),
+            "main",
+        ),
+        fragment: ShaderSource::new(
+            include_bytes!(concat!(env!("OUT_DIR"), "/lightmapped_frag.spv")).to_vec(),
+            "main",
+        ),
+    }
+}
+
 impl DemoAssets {
     pub fn load() -> Result<Self, DemoError> {
         let mesh = load_mesh(&asset_path("models/viking_room.obj"))?;
@@ -97,6 +110,7 @@ pub(crate) fn create_object_descs(
             mipmap_filter: Some(Filter::Linear),
             ..SamplerDesc::default()
         },
+        lightmap: None,
     })?;
     let checker_material = renderer.create_material(MaterialDesc {
         program,
@@ -107,6 +121,7 @@ pub(crate) fn create_object_descs(
             max_mip_level: Some(1),
             ..SamplerDesc::default()
         },
+        lightmap: None,
     })?;
 
     let room = ObjectDesc {
@@ -231,6 +246,7 @@ pub(crate) fn run_destruction_cycle(
         base_color: texture,
         base_color_factor: [1.0; 4],
         sampler: SamplerDesc::default(),
+        lightmap: None,
     })?;
     let desc = ObjectDesc {
         mesh,
@@ -257,6 +273,7 @@ pub(crate) fn run_destruction_cycle(
         base_color: texture,
         base_color_factor: [1.0; 4],
         sampler: SamplerDesc::default(),
+        lightmap: None,
     })?;
     renderer.destroy_material(stale_material)?;
     let invalid_mesh_desc = ObjectDesc {
@@ -345,6 +362,7 @@ pub(crate) fn run_destruction_cycle(
         base_color: recycled_texture,
         base_color_factor: [1.0; 4],
         sampler: SamplerDesc::default(),
+        lightmap: None,
     })?;
     assert!(recycled_program != program);
     assert!(recycled_mesh != mesh);
@@ -368,6 +386,133 @@ pub(crate) fn run_destruction_cycle(
 
     for _ in 0..frames_in_flight {
         renderer.sync_scene(&demo.scene)?;
+        render_presented(renderer, &camera)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn run_lightmap_cycle(
+    renderer: &mut Renderer,
+    demo: &Demo,
+    frames_in_flight: u32,
+) -> EyreResult<()> {
+    let camera = demo.camera;
+    let textured_program =
+        renderer.create_shader_program(demo_shaders(), ShaderInterface::TexturedMaterial)?;
+    let lightmapped_program = renderer.create_shader_program(
+        lightmapped_demo_shaders(),
+        ShaderInterface::LightmappedMaterial,
+    )?;
+    let [base_texture, lightmap_texture]: [TextureId; 2] = renderer
+        .create_textures(vec![checker_texture(true), checker_texture(true)])?
+        .try_into()
+        .expect("two textures were requested");
+    let without_uv1 = renderer.create_mesh(temporary_mesh())?;
+    let with_uv1 = renderer.create_mesh(temporary_lightmap_mesh())?;
+    let transform = transform_from_matrix(&Mat4::identity());
+    let mut lightmapped_model = Mat4::identity();
+    lightmapped_model[(0, 3)] = 0.75;
+    let lightmapped_transform = transform_from_matrix(&lightmapped_model);
+
+    let mismatch = renderer.create_material(MaterialDesc {
+        program: textured_program,
+        base_color: base_texture,
+        base_color_factor: [1.0; 4],
+        sampler: SamplerDesc::default(),
+        lightmap: Some(lightmap_desc(lightmap_texture, 1.0)),
+    });
+    assert!(matches!(
+        mismatch,
+        Err(RenderError::MaterialProgramInterfaceMismatch {
+            expected: ShaderInterface::LightmappedMaterial,
+            actual: ShaderInterface::TexturedMaterial,
+            ..
+        })
+    ));
+
+    let invalid_scale = renderer.create_material(MaterialDesc {
+        program: lightmapped_program,
+        base_color: base_texture,
+        base_color_factor: [1.0; 4],
+        sampler: SamplerDesc::default(),
+        lightmap: Some(lightmap_desc(lightmap_texture, 0.0)),
+    });
+    assert!(matches!(
+        invalid_scale,
+        Err(RenderError::InvalidLightmapScale(value)) if value == 0.0
+    ));
+
+    let lightmapped_material = renderer.create_material(MaterialDesc {
+        program: lightmapped_program,
+        base_color: base_texture,
+        base_color_factor: [0.5, 0.25, 0.125, 1.0],
+        sampler: SamplerDesc {
+            mipmap_filter: Some(Filter::Linear),
+            ..SamplerDesc::default()
+        },
+        lightmap: Some(lightmap_desc(lightmap_texture, 2.0)),
+    })?;
+    let missing_uv1 = renderer.create_object(ObjectDesc {
+        mesh: without_uv1,
+        material: lightmapped_material,
+        transform,
+    });
+    assert!(matches!(
+        missing_uv1,
+        Err(RenderError::MissingLightmapTexCoords { mesh, material })
+            if mesh == without_uv1 && material == lightmapped_material
+    ));
+    renderer.destroy_mesh(without_uv1)?;
+
+    let unlit_material = renderer.create_material(MaterialDesc {
+        program: textured_program,
+        base_color: base_texture,
+        base_color_factor: [1.0; 4],
+        sampler: SamplerDesc::default(),
+        lightmap: None,
+    })?;
+    let unlit_object = renderer.create_object(ObjectDesc {
+        mesh: with_uv1,
+        material: unlit_material,
+        transform,
+    })?;
+    // Keep the lightmapped triangle visible instead of depth-occluded by the unlit one.
+    let lightmapped_object = renderer.create_object(ObjectDesc {
+        mesh: with_uv1,
+        material: lightmapped_material,
+        transform: lightmapped_transform,
+    })?;
+    render_presented(renderer, &camera)?;
+
+    expect_mesh_still_referenced(renderer.destroy_mesh(with_uv1), with_uv1);
+    expect_material_still_referenced(renderer.destroy_material(unlit_material), unlit_material);
+    expect_material_still_referenced(
+        renderer.destroy_material(lightmapped_material),
+        lightmapped_material,
+    );
+    expect_shader_program_still_referenced(
+        renderer.destroy_shader_program(textured_program),
+        textured_program,
+    );
+    expect_shader_program_still_referenced(
+        renderer.destroy_shader_program(lightmapped_program),
+        lightmapped_program,
+    );
+    expect_texture_still_referenced(renderer.destroy_texture(base_texture), base_texture);
+    expect_texture_still_referenced(renderer.destroy_texture(lightmap_texture), lightmap_texture);
+
+    renderer.destroy_object(unlit_object)?;
+    renderer.destroy_object(lightmapped_object)?;
+    renderer.destroy_material(unlit_material)?;
+    renderer.destroy_material(lightmapped_material)?;
+    renderer.destroy_shader_program(textured_program)?;
+    renderer.destroy_shader_program(lightmapped_program)?;
+    renderer.destroy_texture(base_texture)?;
+    renderer.destroy_texture(lightmap_texture)?;
+    renderer.destroy_mesh(with_uv1)?;
+
+    for _ in 0..frames_in_flight {
+        renderer.sync_scene(demo.scene())?;
         render_presented(renderer, &camera)?;
     }
     Ok(())
@@ -442,7 +587,11 @@ fn load_mesh(path: &Path) -> Result<MeshData, DemoError> {
         }
     }
 
-    Ok(MeshData { vertices, indices })
+    Ok(MeshData {
+        vertices,
+        lightmap_tex_coords: None,
+        indices,
+    })
 }
 
 fn load_texture(path: &Path) -> Result<TextureData, DemoError> {
@@ -459,6 +608,20 @@ fn load_texture(path: &Path) -> Result<TextureData, DemoError> {
         pixels: image.into_raw(),
         generate_mipmaps: true,
     })
+}
+
+fn lightmap_desc(texture: TextureId, scale: f32) -> LightmapDesc {
+    LightmapDesc {
+        texture,
+        sampler: SamplerDesc {
+            address_mode: AddressMode::ClampToEdge,
+            anisotropy: false,
+            mipmap_filter: Some(Filter::Linear),
+            max_mip_level: Some(1),
+            ..SamplerDesc::default()
+        },
+        scale,
+    }
 }
 
 fn temporary_mesh() -> MeshData {
@@ -480,8 +643,15 @@ fn temporary_mesh() -> MeshData {
                 tex_coord: [0.0, 1.0],
             },
         ],
+        lightmap_tex_coords: None,
         indices: vec![0, 1, 2],
     }
+}
+
+fn temporary_lightmap_mesh() -> MeshData {
+    let mut mesh = temporary_mesh();
+    mesh.lightmap_tex_coords = Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+    mesh
 }
 
 fn checker_texture(generate_mipmaps: bool) -> TextureData {

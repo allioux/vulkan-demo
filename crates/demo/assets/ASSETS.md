@@ -2,13 +2,20 @@
 
 ## Reactor map
 
-`reactor_painted_lit.glb` and `reactor_painted.glb` are original maps created
-for this project by `tools/reactor-map`. Geometry, surface textures, signs,
-screens, sky, and planets are procedural. They contain nothing from Doom 3,
-Warsow, or Team Fortress 2.
+`reactor_painted_lit.glb`, `reactor_painted_lightmapped.glb`, and
+`reactor_painted.glb` are original maps created for this project by
+`tools/reactor-map`. Geometry, surface textures, signs, screens, sky, and
+planets are procedural. They contain nothing from Doom 3, Warsow, or Team
+Fortress 2.
 
 `reactor_painted_lit.glb` stores path-traced lighting in its base-color
 textures, for the unlit renderer.
+
+`reactor_painted_lightmapped.glb` has the same geometry with repeating albedo
+textures and five separate 4096x4096 baked lightmap pages. Lightmap metadata is
+stored in material `extras.lightmap`, with UV1 in `TEXCOORD_1`. Painted bevel/AO
+edge modulation is omitted. Select it with `--map reactor_painted_lightmapped`;
+`reactor_painted_lit.glb` remains the default.
 
 `reactor_painted.glb` has the same geometry without lighting, grouped by
 material, with repeating albedo and tangent-space normal textures plus `NORMAL`

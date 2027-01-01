@@ -402,11 +402,182 @@ fn textured_asset() -> (Value, Vec<u8>, Vec<ImageData>) {
     (document, binary, vec![image])
 }
 
+const LIGHTMAP_UV: [[f32; 2]; 3] = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
+
+fn push_uv(document: &mut Value, binary: &mut Vec<u8>, coordinates: [[f32; 2]; 3], semantic: &str) {
+    let offset = binary.len();
+    for coordinate in coordinates {
+        for value in coordinate {
+            binary.extend(value.to_le_bytes());
+        }
+    }
+    let view = document["bufferViews"].as_array().unwrap().len();
+    document["bufferViews"].as_array_mut().unwrap().push(json!({
+        "buffer": 0,
+        "byteOffset": offset,
+        "byteLength": 24,
+        "target": 34962
+    }));
+    let accessor = document["accessors"].as_array().unwrap().len();
+    document["accessors"].as_array_mut().unwrap().push(json!({
+        "bufferView": view,
+        "componentType": 5126,
+        "count": 3,
+        "type": "VEC2"
+    }));
+    document["meshes"][0]["primitives"][0]["attributes"][semantic] = json!(accessor);
+    document["buffers"][0]["byteLength"] = json!(binary.len());
+}
+
+fn lightmapped_asset() -> (Value, Vec<u8>, Vec<ImageData>) {
+    let (mut document, mut binary, mut images) = textured_asset();
+    push_uv(
+        &mut document,
+        &mut binary,
+        [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        "TEXCOORD_0",
+    );
+    push_uv(&mut document, &mut binary, LIGHTMAP_UV, "TEXCOORD_1");
+
+    document["images"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"uri": "lightmap.png"}));
+    document["textures"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source": 1, "sampler": 0}));
+    document["samplers"] = json!([{
+        "magFilter": 9729,
+        "minFilter": 9987,
+        "wrapS": 33071,
+        "wrapT": 33071,
+        "extras": {"maxMipLevel": 1}
+    }]);
+    document["materials"][0]["extras"] = json!({
+        "lightmap": {
+            "version": 1,
+            "texture": 1,
+            "texCoord": 1,
+            "scale": 8.535,
+            "encoding": "srgb8-scaled-linear"
+        }
+    });
+    images.push(ImageData {
+        pixels: vec![128; 4],
+        format: ImageFormat::R8G8B8A8,
+        width: 1,
+        height: 1,
+    });
+    (document, binary, images)
+}
+
 fn imported_sampler(document: Value) -> Result<SamplerDesc> {
     let bytes = serde_json::to_vec(&document).unwrap();
     let gltf = gltf::Gltf::from_slice_without_validation(&bytes).unwrap();
     let texture = gltf.document.textures().next().unwrap();
     import_sampler(&texture.sampler(), 0)
+}
+
+#[test]
+fn imports_lightmaps_and_uv1_with_role_specific_samplers() {
+    let (document, binary, images) = lightmapped_asset();
+    let map = import_json(document, binary, images).unwrap();
+    assert_eq!(map.textures.len(), 3);
+    assert!(map.textures[1].generate_mipmaps);
+    assert!(map.textures[2].generate_mipmaps);
+
+    let material = &map.materials[1];
+    assert!(material.sampler.anisotropy);
+    let lightmap = material.lightmap.unwrap();
+    assert_eq!(lightmap.texture, 2);
+    assert_eq!(lightmap.scale, 8.535);
+    assert!(!lightmap.sampler.anisotropy);
+    assert_eq!(lightmap.sampler.min_filter, Filter::Linear);
+    assert_eq!(lightmap.sampler.mag_filter, Filter::Linear);
+    assert_eq!(lightmap.sampler.mipmap_filter, Some(Filter::Linear));
+    assert_eq!(lightmap.sampler.max_mip_level, Some(1));
+    assert_eq!(lightmap.sampler.address_mode, AddressMode::ClampToEdge);
+
+    assert_eq!(map.meshes[0].vertices[1].tex_coord, [1.0, 0.0]);
+    assert_eq!(
+        map.meshes[0].lightmap_tex_coords.as_deref(),
+        Some(LIGHTMAP_UV.as_slice())
+    );
+}
+
+#[test]
+fn unlit_primitives_ignore_optional_uv1_data() {
+    let (mut document, binary, images) = lightmapped_asset();
+    document["materials"][0]["extras"] = json!({"unrelated": true});
+    let map = import_json(document, binary, images).unwrap();
+    assert!(map.materials[1].lightmap.is_none());
+    assert!(map.meshes[0].lightmap_tex_coords.is_none());
+    assert_eq!(map.textures.len(), 2);
+}
+
+#[test]
+fn rejects_invalid_lightmap_metadata() {
+    let cases: [fn(&mut Value); 7] = [
+        |document| document["materials"][0]["extras"]["lightmap"]["version"] = json!(2),
+        |document| document["materials"][0]["extras"]["lightmap"]["encoding"] = json!("linear"),
+        |document| document["materials"][0]["extras"]["lightmap"]["texCoord"] = json!(0),
+        |document| document["materials"][0]["extras"]["lightmap"]["scale"] = json!(0),
+        |document| document["materials"][0]["extras"]["lightmap"]["scale"] = json!("8.535"),
+        |document| document["materials"][0]["extras"]["lightmap"]["texture"] = json!(99),
+        |document| document["materials"][0]["extras"]["lightmap"] = json!(null),
+    ];
+    for mutate in cases {
+        let (mut document, binary, images) = lightmapped_asset();
+        mutate(&mut document);
+        assert!(matches!(
+            import_json(document, binary, images),
+            Err(ImportError::InvalidLightmap { material: 0, .. })
+        ));
+    }
+}
+
+#[test]
+fn rejects_missing_and_invalid_lightmap_uv1() {
+    let (mut document, binary, images) = lightmapped_asset();
+    document["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TEXCOORD_1");
+    assert!(matches!(
+        import_json(document, binary, images),
+        Err(ImportError::MissingLightmapTexCoords { .. })
+    ));
+
+    let (mut document, binary, images) = lightmapped_asset();
+    document["accessors"][3]["count"] = json!(2);
+    assert!(matches!(
+        import_json(document, binary, images),
+        Err(ImportError::TexCoordCount {
+            actual: 2,
+            expected: 3,
+            ..
+        })
+    ));
+
+    let (document, mut binary, images) = lightmapped_asset();
+    let offset = binary.len() - 24;
+    binary[offset..offset + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(matches!(
+        import_json(document, binary, images),
+        Err(ImportError::NonFiniteTexCoords { .. })
+    ));
+}
+
+#[test]
+fn rejects_a_noncanonical_lightmap_sampler() {
+    let (mut document, binary, images) = lightmapped_asset();
+    document["samplers"][0]["wrapS"] = json!(10497);
+    document["samplers"][0]["wrapT"] = json!(10497);
+    assert!(matches!(
+        import_json(document, binary, images),
+        Err(ImportError::SamplerMode { texture: 1, .. })
+    ));
 }
 
 #[test]

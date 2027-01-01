@@ -26,6 +26,20 @@ Linux (64-bit)
   Extract the archive and run ./demo.
 
 
+OPTIONAL LIGHTMAPPED MAP
+
+The default map is reactor_painted_lit. To select the lightmapped version:
+
+Windows
+  demo.exe --map reactor_painted_lightmapped
+
+macOS
+  demo.app/Contents/MacOS/demo --map reactor_painted_lightmapped
+
+Linux
+  ./demo --map reactor_painted_lightmapped
+
+
 IF IT DOES NOT START
 
 Windows and Linux need a graphics driver that supports Vulkan 1.4, so update

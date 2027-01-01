@@ -12,7 +12,17 @@ pub struct Vertex {
 #[derive(Debug, Default)]
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
+    /// Optional second texture-coordinate stream, consumed by lightmapped materials.
+    pub lightmap_tex_coords: Option<Vec<[f32; 2]>>,
     pub indices: Vec<u32>,
+}
+
+fn validate_buffer_size<T>(count: usize) -> Result<()> {
+    let byte_len = count
+        .checked_mul(size_of::<T>())
+        .ok_or(RenderError::MeshBufferSizeOverflow)?;
+    u64::try_from(byte_len).map_err(|_| RenderError::MeshBufferSizeOverflow)?;
+    Ok(())
 }
 
 impl MeshData {
@@ -36,12 +46,19 @@ impl MeshData {
         }
 
         u32::try_from(self.indices.len()).map_err(RenderError::MeshIndexCountConversion)?;
-        let byte_len = self
-            .vertices
-            .len()
-            .checked_mul(size_of::<Vertex>())
-            .ok_or(RenderError::MeshBufferSizeOverflow)?;
-        u64::try_from(byte_len).map_err(|_| RenderError::MeshBufferSizeOverflow)?;
+        validate_buffer_size::<Vertex>(self.vertices.len())?;
+        if let Some(coordinates) = &self.lightmap_tex_coords {
+            if coordinates.len() != self.vertices.len() {
+                return Err(RenderError::LightmapTexCoordCount {
+                    actual: coordinates.len(),
+                    expected: self.vertices.len(),
+                });
+            }
+            if coordinates.iter().flatten().any(|value| !value.is_finite()) {
+                return Err(RenderError::NonFiniteLightmapTexCoords);
+            }
+            validate_buffer_size::<[f32; 2]>(coordinates.len())?;
+        }
         Ok(())
     }
 }
@@ -64,6 +81,7 @@ mod tests {
     fn accepts_a_valid_mesh() {
         let mesh = MeshData {
             vertices: vec![Vertex::default(); 3],
+            lightmap_tex_coords: None,
             indices: vec![0, 1, 2],
         };
         assert!(mesh.validate().is_ok());
@@ -78,6 +96,7 @@ mod tests {
 
         let mesh = MeshData {
             vertices: vec![Vertex::default()],
+            lightmap_tex_coords: None,
             indices: Vec::new(),
         };
         assert!(matches!(mesh.validate(), Err(RenderError::NoMeshIndices)));
@@ -87,6 +106,7 @@ mod tests {
     fn rejects_an_out_of_bounds_index() {
         let mesh = MeshData {
             vertices: vec![Vertex::default(); 3],
+            lightmap_tex_coords: None,
             indices: vec![0, 1, 3],
         };
         assert!(matches!(
@@ -95,6 +115,41 @@ mod tests {
                 index: 3,
                 vertex_count: 3
             })
+        ));
+    }
+
+    #[test]
+    fn validates_optional_lightmap_coordinates() {
+        let mesh = || MeshData {
+            vertices: vec![Vertex::default(); 3],
+            lightmap_tex_coords: Some(vec![[0.25, 0.75]; 3]),
+            indices: vec![0, 1, 2],
+        };
+        assert!(mesh().validate().is_ok());
+
+        let mut wrong_count = mesh();
+        wrong_count.lightmap_tex_coords = Some(vec![[0.0; 2]; 2]);
+        assert!(matches!(
+            wrong_count.validate(),
+            Err(RenderError::LightmapTexCoordCount {
+                actual: 2,
+                expected: 3
+            })
+        ));
+
+        let mut non_finite = mesh();
+        non_finite.lightmap_tex_coords.as_mut().unwrap()[1][0] = f32::NAN;
+        assert!(matches!(
+            non_finite.validate(),
+            Err(RenderError::NonFiniteLightmapTexCoords)
+        ));
+    }
+
+    #[test]
+    fn rejects_lightmap_buffer_size_overflow() {
+        assert!(matches!(
+            validate_buffer_size::<[f32; 2]>(usize::MAX),
+            Err(RenderError::MeshBufferSizeOverflow)
         ));
     }
 }

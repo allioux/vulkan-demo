@@ -1,5 +1,6 @@
 use std::ffi::CString;
 
+use ash::vk;
 use rspirv::binary::Assemble;
 use rspirv::dr::{Instruction, Loader, Module as DrModule, Operand};
 use rspirv::spirv;
@@ -53,6 +54,56 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     outColor = texture(texSampler, fragTexCoord);
+}
+"#;
+
+const LIGHTMAPPED_VERTEX: &str = r#"#version 450
+
+layout(binding = 0) uniform CameraUniform {
+    mat4 view;
+    mat4 proj;
+} camera;
+
+layout(push_constant) uniform ModelPushConstants {
+    mat4 model;
+} push;
+
+layout(location = 0) in vec3 inPosition;
+layout(location = 1) in vec3 inColor;
+layout(location = 2) in vec2 inTexCoord;
+layout(location = 3) in vec2 inLightmapCoord;
+
+layout(location = 0) out vec3 fragColor;
+layout(location = 1) out vec2 fragTexCoord;
+layout(location = 2) out vec2 fragLightmapCoord;
+
+void main() {
+    gl_Position = camera.proj * camera.view * push.model * vec4(inPosition, 1);
+    fragColor = inColor;
+    fragTexCoord = inTexCoord;
+    fragLightmapCoord = inLightmapCoord;
+}
+"#;
+
+const LIGHTMAPPED_FRAGMENT: &str = r#"#version 450
+
+layout(location = 0) in vec3 fragColor;
+layout(location = 1) in vec2 fragTexCoord;
+layout(location = 2) in vec2 fragLightmapCoord;
+
+layout(binding = 1) uniform sampler2D texSampler;
+layout(binding = 2) uniform sampler2D lightmapSampler;
+
+layout(push_constant) uniform MaterialPushConstants {
+    layout(offset = 64) vec4 baseColor;
+} material;
+
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    vec3 base = texture(texSampler, fragTexCoord).rgb * material.baseColor.rgb;
+    vec3 light = texture(lightmapSampler, fragLightmapCoord).rgb;
+    outColor = vec4(base * light, 1.0);
 }
 "#;
 
@@ -378,6 +429,20 @@ fn textured_layout() -> ShaderLayout {
     ShaderLayout::new(ShaderInterface::TexturedMaterial)
 }
 
+fn lightmapped_layout() -> ShaderLayout {
+    ShaderLayout::new(ShaderInterface::LightmappedMaterial)
+}
+
+fn validate_fixture_using_layout(
+    source: &str,
+    kind: ShaderKind,
+    stage: ShaderStage,
+    layout: &ShaderLayout,
+) -> Result<()> {
+    let (module, source) = compile_fixture(source, kind, stage);
+    validate_shader(&module, &source, stage, layout).map(|_| ())
+}
+
 fn validate_fixture_with_entry(
     source: &str,
     kind: ShaderKind,
@@ -400,17 +465,20 @@ fn replaced(source: &str, from: &str, to: &str) -> String {
 }
 
 fn assert_vertex_unsupported(result: Result<()>) {
-    assert!(matches!(
-        result,
-        Err(RenderError::UnsupportedVertexShaderInterface)
-    ));
+    assert!(
+        matches!(&result, Err(RenderError::UnsupportedVertexShaderInterface)),
+        "unexpected result: {result:?}"
+    );
 }
 
 fn assert_fragment_unsupported(result: Result<()>) {
-    assert!(matches!(
-        result,
-        Err(RenderError::UnsupportedFragmentShaderInterface)
-    ));
+    assert!(
+        matches!(
+            &result,
+            Err(RenderError::UnsupportedFragmentShaderInterface)
+        ),
+        "unexpected result: {result:?}"
+    );
 }
 
 fn validate_fragment_words(code: &[u32], source: &ShaderSource) -> Result<()> {
@@ -470,6 +538,128 @@ fn accepts_canonical_shader_interfaces() {
         "fragColor = inColor + vec3(float(gl_VertexIndex));",
     );
     assert!(validate_fixture(&built_in_input, ShaderKind::Vertex, ShaderStage::Vertex).is_ok());
+}
+
+#[test]
+fn lightmapped_layout_has_canonical_vertex_and_descriptor_bindings() {
+    let textured = textured_layout();
+    assert_eq!(textured.vertex_bindings.len(), 1);
+    assert_eq!(textured.vertex_attributes.len(), 3);
+    assert_eq!(textured.descriptor_bindings.len(), 2);
+
+    let layout = lightmapped_layout();
+    assert_eq!(layout.vertex_bindings.len(), 2);
+    assert_eq!(layout.vertex_bindings[0].binding, 0);
+    assert_eq!(layout.vertex_bindings[0].stride, 32);
+    assert_eq!(layout.vertex_bindings[1].binding, 1);
+    assert_eq!(layout.vertex_bindings[1].stride, 8);
+    assert_eq!(layout.vertex_attributes.len(), 4);
+
+    let uv1 = layout
+        .vertex_attributes
+        .iter()
+        .find(|attribute| attribute.location == 3)
+        .unwrap();
+    assert_eq!(uv1.binding, 1);
+    assert_eq!(uv1.format, vk::Format::R32G32_SFLOAT);
+    assert_eq!(uv1.offset, 0);
+
+    assert_eq!(layout.descriptor_bindings.len(), 3);
+    let lightmap = layout
+        .descriptor_bindings
+        .iter()
+        .find(|binding| binding.binding == 2)
+        .unwrap();
+    assert_eq!(
+        lightmap.descriptor_type,
+        vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+    );
+    assert_eq!(lightmap.stage_flags, vk::ShaderStageFlags::FRAGMENT);
+}
+
+#[test]
+fn accepts_canonical_lightmapped_shader_interfaces() {
+    assert!(
+        validate_fixture_using_layout(
+            LIGHTMAPPED_VERTEX,
+            ShaderKind::Vertex,
+            ShaderStage::Vertex,
+            &lightmapped_layout(),
+        )
+        .is_ok()
+    );
+    let fragment_result = validate_fixture_using_layout(
+        LIGHTMAPPED_FRAGMENT,
+        ShaderKind::Fragment,
+        ShaderStage::Fragment,
+        &lightmapped_layout(),
+    );
+    assert!(fragment_result.is_ok(), "{fragment_result:?}");
+}
+
+#[test]
+fn lightmapped_layout_rejects_missing_uv1_and_lightmap() {
+    let missing_uv1 = replaced(
+        LIGHTMAPPED_VERTEX,
+        "layout(location = 3) in vec2 inLightmapCoord;\n",
+        "",
+    );
+    let missing_uv1 = replaced(
+        &missing_uv1,
+        "fragLightmapCoord = inLightmapCoord;",
+        "fragLightmapCoord = fragTexCoord;",
+    );
+    assert_vertex_unsupported(validate_fixture_using_layout(
+        &missing_uv1,
+        ShaderKind::Vertex,
+        ShaderStage::Vertex,
+        &lightmapped_layout(),
+    ));
+
+    let missing_lightmap = replaced(
+        LIGHTMAPPED_FRAGMENT,
+        "layout(binding = 2) uniform sampler2D lightmapSampler;\n",
+        "",
+    );
+    let missing_lightmap = replaced(
+        &missing_lightmap,
+        "vec3 light = texture(lightmapSampler, fragLightmapCoord).rgb;",
+        "vec3 light = vec3(1.0);",
+    );
+    assert_fragment_unsupported(validate_fixture_using_layout(
+        &missing_lightmap,
+        ShaderKind::Fragment,
+        ShaderStage::Fragment,
+        &lightmapped_layout(),
+    ));
+}
+
+#[test]
+fn textured_and_lightmapped_interfaces_are_not_interchangeable() {
+    assert_vertex_unsupported(validate_fixture_using_layout(
+        LIGHTMAPPED_VERTEX,
+        ShaderKind::Vertex,
+        ShaderStage::Vertex,
+        &textured_layout(),
+    ));
+    assert_fragment_unsupported(validate_fixture_using_layout(
+        LIGHTMAPPED_FRAGMENT,
+        ShaderKind::Fragment,
+        ShaderStage::Fragment,
+        &textured_layout(),
+    ));
+    assert_vertex_unsupported(validate_fixture_using_layout(
+        VERTEX,
+        ShaderKind::Vertex,
+        ShaderStage::Vertex,
+        &lightmapped_layout(),
+    ));
+    assert_fragment_unsupported(validate_fixture_using_layout(
+        FRAGMENT,
+        ShaderKind::Fragment,
+        ShaderStage::Fragment,
+        &lightmapped_layout(),
+    ));
 }
 
 #[test]
@@ -763,6 +953,22 @@ fn rejects_multiple_descriptor_variables_before_expansion() {
     let words = module.assemble();
     let module = ReflectionModule::new(&words, ShaderStage::Vertex).unwrap();
     assert_vertex_unsupported(module.descriptor_bindings(ShaderStage::Vertex).map(|_| ()));
+}
+
+#[test]
+fn rejects_excess_fragment_descriptors_before_expansion() {
+    let (words, _) = compile_source_with_options(LIGHTMAPPED_FRAGMENT, ShaderKind::Fragment, None);
+    let mut module = parse_valid_module(&words);
+    let source = binding_target(&module, 2);
+    let cloned = clone_variable_with_fresh_id(&mut module, source);
+    clone_direct_decorations(&mut module, source, cloned);
+    let words = module.assemble();
+    let module = ReflectionModule::new(&words, ShaderStage::Fragment).unwrap();
+    assert_fragment_unsupported(
+        module
+            .descriptor_bindings(ShaderStage::Fragment)
+            .map(|_| ()),
+    );
 }
 
 #[test]

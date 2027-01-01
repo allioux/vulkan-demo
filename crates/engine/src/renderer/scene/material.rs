@@ -5,42 +5,73 @@ use ash::vk;
 use crate::backend::objects::{DescriptorPool, DescriptorSetLayout, Sampler};
 use crate::backend::{Base, Texture};
 use crate::error::{RenderError, Result, VkResultExt};
-use crate::scene::{AddressMode, Filter, MaterialDesc, SamplerDesc, ShaderProgramId, TextureId};
+use crate::scene::{
+    AddressMode, Filter, LIGHTMAP_DESCRIPTOR_BINDING, MaterialDesc, SamplerDesc, ShaderProgramId,
+    TextureId,
+};
 
 use super::frame_data::CameraBuffers;
 
 pub(crate) struct GpuMaterial {
     program_id: ShaderProgramId,
     texture_id: TextureId,
+    lightmap_texture_id: Option<TextureId>,
+    lightmapped: bool,
     base_color_factor: [f32; 4],
     // One set per frame slot. Destroying the pool frees them. They reference the
-    // sampler, the texture, and the shared camera buffers.
+    // samplers, textures, and shared camera buffers.
     descriptor_sets: Vec<vk::DescriptorSet>,
     _descriptor_pool: Arc<DescriptorPool>,
-    // Descriptor sets can access their layout for their entire lifetime.
+    // Descriptor sets can access their layout and samplers for their entire lifetime.
     _layout: Arc<DescriptorSetLayout>,
     _sampler: Arc<Sampler>,
+    _lightmap_sampler: Option<Arc<Sampler>>,
 }
 
 impl GpuMaterial {
     pub(crate) fn new(
         base: &Base,
         desc: MaterialDesc,
+        base_color_factor: [f32; 4],
         layout: &Arc<DescriptorSetLayout>,
         texture: &Texture,
+        lightmap_texture: Option<&Texture>,
         camera_buffers: &CameraBuffers,
     ) -> Result<Self> {
+        debug_assert_eq!(desc.lightmap.is_some(), lightmap_texture.is_some());
         let sampler = create_sampler(base, desc.sampler, texture.level_count())?;
-        let (descriptor_pool, descriptor_sets) =
-            create_descriptor_sets(base, layout, &sampler, texture, camera_buffers)?;
+        let lightmap_sampler = desc
+            .lightmap
+            .map(|lightmap| {
+                create_sampler(
+                    base,
+                    lightmap.sampler,
+                    lightmap_texture
+                        .expect("validated lightmap texture must exist")
+                        .level_count(),
+                )
+            })
+            .transpose()?;
+        let lightmap_descriptor = lightmap_sampler.as_deref().zip(lightmap_texture);
+        let (descriptor_pool, descriptor_sets) = create_descriptor_sets(
+            base,
+            layout,
+            &sampler,
+            texture,
+            lightmap_descriptor,
+            camera_buffers,
+        )?;
         Ok(Self {
             program_id: desc.program,
             texture_id: desc.base_color,
-            base_color_factor: desc.base_color_factor,
+            lightmap_texture_id: desc.lightmap.map(|lightmap| lightmap.texture),
+            lightmapped: desc.lightmap.is_some(),
+            base_color_factor,
             descriptor_sets,
             _descriptor_pool: descriptor_pool,
             _layout: Arc::clone(layout),
             _sampler: sampler,
+            _lightmap_sampler: lightmap_sampler,
         })
     }
 
@@ -50,6 +81,14 @@ impl GpuMaterial {
 
     pub(crate) fn texture_id(&self) -> TextureId {
         self.texture_id
+    }
+
+    pub(crate) fn lightmap_texture_id(&self) -> Option<TextureId> {
+        self.lightmap_texture_id
+    }
+
+    pub(crate) fn is_lightmapped(&self) -> bool {
+        self.lightmapped
     }
 
     pub(crate) fn base_color_factor(&self) -> [f32; 4] {
@@ -93,19 +132,20 @@ fn create_descriptor_sets(
     layout: &Arc<DescriptorSetLayout>,
     sampler: &Sampler,
     texture: &Texture,
+    lightmap: Option<(&Sampler, &Texture)>,
     camera_buffers: &CameraBuffers,
 ) -> Result<(Arc<DescriptorPool>, Vec<vk::DescriptorSet>)> {
     let device = &base.device_data.device;
     let set_count = camera_buffers.len();
+    let image_sampler_count = set_count as u32 * if lightmap.is_some() { 2 } else { 1 };
     let pool_sizes = [
-        vk::DescriptorType::UNIFORM_BUFFER,
-        vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-    ]
-    .map(|ty| {
         vk::DescriptorPoolSize::default()
-            .ty(ty)
-            .descriptor_count(set_count as u32)
-    });
+            .ty(vk::DescriptorType::UNIFORM_BUFFER)
+            .descriptor_count(set_count as u32),
+        vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .descriptor_count(image_sampler_count),
+    ];
     let pool_info = vk::DescriptorPoolCreateInfo::default()
         .pool_sizes(&pool_sizes)
         .max_sets(set_count as u32);
@@ -126,9 +166,15 @@ fn create_descriptor_sets(
         .image_layout(texture.layout())
         .image_view(texture.view())
         .sampler(sampler.handle());
+    let lightmap_image_info = lightmap.map(|(sampler, texture)| {
+        vk::DescriptorImageInfo::default()
+            .image_layout(texture.layout())
+            .image_view(texture.view())
+            .sampler(sampler.handle())
+    });
     for (frame_index, &descriptor_set) in descriptor_sets.iter().enumerate() {
         let buffer_info = camera_buffers.buffer_info(frame_index);
-        let writes = [
+        let mut writes = vec![
             vk::WriteDescriptorSet::default()
                 .dst_set(descriptor_set)
                 .dst_binding(0)
@@ -140,6 +186,15 @@ fn create_descriptor_sets(
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                 .image_info(std::slice::from_ref(&image_info)),
         ];
+        if let Some(image_info) = lightmap_image_info.as_ref() {
+            writes.push(
+                vk::WriteDescriptorSet::default()
+                    .dst_set(descriptor_set)
+                    .dst_binding(LIGHTMAP_DESCRIPTOR_BINDING)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(std::slice::from_ref(image_info)),
+            );
+        }
         unsafe { device.update_descriptor_sets(&writes, &[]) };
     }
     Ok((descriptor_pool, descriptor_sets))

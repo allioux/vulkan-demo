@@ -26,9 +26,15 @@ const MAX_RESOURCE_DEPTH: usize = 64;
 // The camera and model blocks have at most two members. Reject larger blocks
 // before allocating their member vectors.
 const MAX_CANONICAL_BLOCK_MEMBERS: usize = 2;
-// Each stage has one canonical descriptor. Count candidates before expanding
-// resources so variables sharing a wide struct cannot multiply allocations.
-const MAX_CANONICAL_DESCRIPTORS_PER_STAGE: usize = 1;
+// Vertex stages have one camera UBO. Fragment stages have at most base-color
+// and lightmap images. Count candidates before expanding resources so variables
+// sharing a wide struct cannot multiply allocations.
+fn max_canonical_descriptors(stage: ShaderStage) -> usize {
+    match stage {
+        ShaderStage::Vertex => 1,
+        ShaderStage::Fragment => 2,
+    }
+}
 
 fn is_variable_with_storage_class(
     instruction: &Instruction,
@@ -296,6 +302,7 @@ impl Module {
 
     pub(crate) fn descriptor_bindings(&self, stage: ShaderStage) -> Result<Vec<DescriptorBinding>> {
         let context = self.context();
+        let max_descriptors = max_canonical_descriptors(stage);
         let mut candidate_count = 0;
         for variable in self
             .module
@@ -308,7 +315,7 @@ impl Module {
                 .is_some()
             {
                 candidate_count += 1;
-                if candidate_count > MAX_CANONICAL_DESCRIPTORS_PER_STAGE {
+                if candidate_count > max_descriptors {
                     return Err(unsupported_interface(stage));
                 }
             }
@@ -348,7 +355,6 @@ impl Module {
                 image: resource.image,
                 block: resource.block,
             });
-            break;
         }
         Ok(result)
     }

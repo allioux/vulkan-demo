@@ -12,9 +12,9 @@ pub use renderer::{
 };
 pub use requirements::{RendererRequirements, TextureRequirement};
 pub use scene::{
-    AddressMode, Camera, Filter, MaterialDesc, MaterialId, MeshData, MeshId, NodeId, ObjectDesc,
-    ObjectId, SamplerDesc, Scene, ShaderInterface, ShaderProgramId, ShaderSet, ShaderSource,
-    TextureData, TextureFormat, TextureId, Transform, UiDraw, UiFrame, UiTextureId, UiVertex,
-    Vertex,
+    AddressMode, Camera, Filter, LightmapDesc, MaterialDesc, MaterialId, MeshData, MeshId, NodeId,
+    ObjectDesc, ObjectId, SamplerDesc, Scene, ShaderInterface, ShaderProgramId, ShaderSet,
+    ShaderSource, TextureData, TextureFormat, TextureId, Transform, UiDraw, UiFrame, UiTextureId,
+    UiVertex, Vertex,
 };
 pub use validation::ValidationLog;

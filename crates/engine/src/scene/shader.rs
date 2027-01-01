@@ -5,6 +5,7 @@ use crate::error::{RenderError, Result};
 const SPIRV_HEADER_SIZE: usize = 5 * size_of::<u32>();
 
 pub(crate) const BASE_COLOR_PUSH_CONSTANT_OFFSET: u32 = 64;
+pub(crate) const LIGHTMAP_DESCRIPTOR_BINDING: u32 = 2;
 
 /// Shader-interface contract used to create a program and validate its modules.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -25,6 +26,11 @@ pub enum ShaderInterface {
     /// image depth 2 (unknown) is accepted for the engine's known colour
     /// textures, while reserved values are rejected.
     TexturedMaterial,
+    /// The textured-material contract plus a second UV vertex stream at location 3 and
+    /// a lightmap combined image sampler at set 0, binding 2. Vertex binding 0 retains
+    /// the canonical [`Vertex`](crate::scene::Vertex) layout; binding 1 contains packed
+    /// `vec2` lightmap coordinates. Push constants and all other descriptors are unchanged.
+    LightmappedMaterial,
 }
 
 /// Vertex and fragment shaders for a shader program.

@@ -6,7 +6,9 @@ use std::num::TryFromIntError;
 use ash::vk;
 
 use crate::requirements::TextureRequirement;
-use crate::scene::{MaterialId, MeshId, ObjectId, ShaderProgramId, TextureId, UiTextureId};
+use crate::scene::{
+    MaterialId, MeshId, ObjectId, ShaderInterface, ShaderProgramId, TextureId, UiTextureId,
+};
 
 /// A Vulkan status code without exposing the backend type in the public API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +95,22 @@ pub enum RenderError {
     MeshIndexCountConversion(#[source] TryFromIntError),
     #[error("Mesh vertex buffer size overflows addressable memory")]
     MeshBufferSizeOverflow,
+    #[error("Mesh has {actual} lightmap texture coordinates for {expected} vertices")]
+    LightmapTexCoordCount { actual: usize, expected: usize },
+    #[error("Mesh lightmap texture coordinates contain a non-finite value")]
+    NonFiniteLightmapTexCoords,
+    #[error("Mesh {mesh:?} with material {material:?} requires lightmap texture coordinates")]
+    MissingLightmapTexCoords { mesh: MeshId, material: MaterialId },
+    #[error("Material lightmap scale must be finite and positive, got {0}")]
+    InvalidLightmapScale(f32),
+    #[error("Material base-color RGB is non-finite after lightmap scaling: {0:?}")]
+    NonFiniteMaterialColorFactor([f32; 4]),
+    #[error("Shader program {program:?} uses {actual:?}, but the material requires {expected:?}")]
+    MaterialProgramInterfaceMismatch {
+        program: ShaderProgramId,
+        expected: ShaderInterface,
+        actual: ShaderInterface,
+    },
 
     #[error("Invalid vertex shader byte length {actual}; expected a nonzero multiple of 4")]
     InvalidVertexShaderLength { actual: usize },

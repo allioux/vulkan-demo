@@ -38,11 +38,35 @@ struct SoundProperties {
     sound_range: Option<[f32; 2]>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MapLightmap {
+    pub(crate) texture: usize,
+    pub(crate) sampler: SamplerDesc,
+    pub(crate) scale: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LightmapMetadata {
+    texture: usize,
+    scale: f32,
+}
+
+#[derive(serde::Deserialize)]
+struct LightmapProperties {
+    version: u32,
+    texture: usize,
+    #[serde(rename = "texCoord")]
+    tex_coord: u32,
+    scale: f32,
+    encoding: String,
+}
+
 #[derive(Debug)]
 pub(crate) struct MapMaterial {
     pub(crate) base_color_factor: [f32; 4],
     pub(crate) base_color_texture: usize,
     pub(crate) sampler: SamplerDesc,
+    pub(crate) lightmap: Option<MapLightmap>,
 }
 
 #[derive(Debug)]
@@ -80,6 +104,8 @@ pub(crate) enum ImportError {
     NonFinitePositions { mesh: usize, primitive: usize },
     #[error("Textured primitive {primitive} in mesh {mesh} has no TEXCOORD_0 accessor")]
     MissingTexCoords { mesh: usize, primitive: usize },
+    #[error("Lightmapped primitive {primitive} in mesh {mesh} has no TEXCOORD_1 accessor")]
+    MissingLightmapTexCoords { mesh: usize, primitive: usize },
     #[error(
         "Primitive {primitive} in mesh {mesh} has {actual} texture coordinates for {expected} positions"
     )]
@@ -115,6 +141,8 @@ pub(crate) enum ImportError {
     },
     #[error("Material {material} has an invalid base-color factor")]
     BaseColorFactor { material: usize },
+    #[error("Material {material} has invalid lightmap metadata: {reason}")]
+    InvalidLightmap { material: usize, reason: String },
     #[error("Material {material} uses TEXCOORD_{set}; only set zero is supported")]
     TexCoordSet { material: usize, set: u32 },
     #[error("Texture {texture} has an unsupported sampler mode: {reason}")]
@@ -149,6 +177,7 @@ fn default_material() -> MapMaterial {
         base_color_factor: [1.0; 4],
         base_color_texture: 0,
         sampler: SamplerDesc::default(),
+        lightmap: None,
     }
 }
 
@@ -162,6 +191,53 @@ fn white_texture() -> TextureData {
     }
 }
 
+fn lightmap_metadata(document: &Document) -> Result<Vec<Option<LightmapMetadata>>> {
+    document
+        .materials()
+        .enumerate()
+        .map(|(index, material)| {
+            let invalid = |reason: &str| ImportError::InvalidLightmap {
+                material: index,
+                reason: reason.to_owned(),
+            };
+            let Some(extras) = material.extras() else {
+                return Ok(None);
+            };
+            let value: serde_json::Value =
+                serde_json::from_str(extras.get()).map_err(|error| invalid(&error.to_string()))?;
+            let Some(value) = value.get("lightmap") else {
+                return Ok(None);
+            };
+            let properties: LightmapProperties = serde_json::from_value(value.to_owned())
+                .map_err(|error| invalid(&error.to_string()))?;
+            if properties.version != 1 {
+                return Err(invalid("unsupported version; expected 1"));
+            }
+            if properties.encoding != "srgb8-scaled-linear" {
+                return Err(invalid(
+                    "unsupported encoding; expected srgb8-scaled-linear",
+                ));
+            }
+            if properties.tex_coord != 1 {
+                return Err(invalid("texCoord must be 1"));
+            }
+            if !properties.scale.is_finite() || properties.scale <= 0.0 {
+                return Err(invalid("scale must be finite and positive"));
+            }
+            if properties.texture >= document.textures().len() {
+                return Err(invalid(&format!(
+                    "texture index {} is out of bounds",
+                    properties.texture
+                )));
+            }
+            Ok(Some(LightmapMetadata {
+                texture: properties.texture,
+                scale: properties.scale,
+            }))
+        })
+        .collect()
+}
+
 fn import_document(
     document: &Document,
     buffers: &[buffer::Data],
@@ -171,9 +247,13 @@ fn import_document(
         return Err(ImportError::RequiredExtension(extension.to_owned()));
     }
 
-    let used_textures = base_color_texture_usage(document);
+    let lightmaps = lightmap_metadata(document)?;
+    let mut used_textures = base_color_texture_usage(document);
+    for lightmap in lightmaps.iter().flatten() {
+        used_textures[lightmap.texture] = true;
+    }
     let (textures, samplers, texture_indices) = import_textures(document, images, &used_textures)?;
-    let materials = import_materials(document, &samplers, &texture_indices)?;
+    let materials = import_materials(document, &samplers, &texture_indices, &lightmaps)?;
     let (meshes, bindings) = import_meshes(document, buffers, &materials)?;
     let scene = document
         .default_scene()
@@ -330,10 +410,43 @@ fn sampler_max_mip_level(sampler: &Sampler<'_>, texture: usize) -> Result<Option
     Ok(Some(level))
 }
 
+fn lightmap_sampler(sampler: SamplerDesc, texture: usize) -> Result<SamplerDesc> {
+    if sampler.min_filter != Filter::Linear
+        || sampler.mag_filter != Filter::Linear
+        || sampler.address_mode != AddressMode::ClampToEdge
+        || sampler.mipmap_filter != Some(Filter::Linear)
+        || sampler.max_mip_level != Some(1)
+    {
+        return Err(ImportError::SamplerMode {
+            texture,
+            reason: "lightmaps require clamped linear trilinear sampling with maxMipLevel 1"
+                .to_owned(),
+        });
+    }
+    Ok(SamplerDesc {
+        anisotropy: false,
+        ..sampler
+    })
+}
+
+fn import_lightmap(
+    metadata: LightmapMetadata,
+    samplers: &[SamplerDesc],
+    texture_indices: &[usize],
+) -> Result<MapLightmap> {
+    let texture = texture_indices[metadata.texture];
+    Ok(MapLightmap {
+        texture,
+        sampler: lightmap_sampler(samplers[texture], metadata.texture)?,
+        scale: metadata.scale,
+    })
+}
+
 fn import_materials(
     document: &Document,
     samplers: &[SamplerDesc],
     texture_indices: &[usize],
+    lightmaps: &[Option<LightmapMetadata>],
 ) -> Result<Vec<MapMaterial>> {
     let mut materials = vec![default_material()];
     for (index, material) in document.materials().enumerate() {
@@ -366,10 +479,14 @@ fn import_materials(
             }
             None => (0, SamplerDesc::default()),
         };
+        let lightmap = lightmaps[index]
+            .map(|metadata| import_lightmap(metadata, samplers, texture_indices))
+            .transpose()?;
         materials.push(MapMaterial {
             base_color_factor,
             base_color_texture,
             sampler,
+            lightmap,
         });
     }
     Ok(materials)
@@ -387,8 +504,15 @@ fn import_meshes(
         for (primitive_index, primitive) in mesh.primitives().enumerate() {
             let material = primitive.material().index().map_or(0, |index| index + 1);
             let textured = materials[material].base_color_texture != 0;
-            let data =
-                import_primitive(&primitive, buffers, mesh.index(), primitive_index, textured)?;
+            let lightmapped = materials[material].lightmap.is_some();
+            let data = import_primitive(
+                &primitive,
+                buffers,
+                mesh.index(),
+                primitive_index,
+                textured,
+                lightmapped,
+            )?;
             let imported_mesh = meshes.len();
             meshes.push(data);
             bindings.push(PrimitiveBinding {
@@ -401,12 +525,33 @@ fn import_meshes(
     Ok((meshes, all_bindings))
 }
 
+fn validate_tex_coords(
+    coordinates: &[[f32; 2]],
+    expected: usize,
+    mesh: usize,
+    primitive: usize,
+) -> Result<()> {
+    if coordinates.len() != expected {
+        return Err(ImportError::TexCoordCount {
+            mesh,
+            primitive,
+            actual: coordinates.len(),
+            expected,
+        });
+    }
+    if coordinates.iter().flatten().any(|value| !value.is_finite()) {
+        return Err(ImportError::NonFiniteTexCoords { mesh, primitive });
+    }
+    Ok(())
+}
+
 fn import_primitive(
     primitive: &Primitive<'_>,
     buffers: &[buffer::Data],
     mesh: usize,
     primitive_index: usize,
     textured: bool,
+    lightmapped: bool,
 ) -> Result<MeshData> {
     if primitive.mode() != Mode::Triangles {
         return Err(ImportError::PrimitiveMode {
@@ -464,20 +609,21 @@ fn import_primitive(
         }
         None => vec![[0.0; 2]; positions.len()],
     };
-    if tex_coords.len() != positions.len() {
-        return Err(ImportError::TexCoordCount {
-            mesh,
-            primitive: primitive_index,
-            actual: tex_coords.len(),
-            expected: positions.len(),
-        });
-    }
-    if tex_coords.iter().flatten().any(|value| !value.is_finite()) {
-        return Err(ImportError::NonFiniteTexCoords {
-            mesh,
-            primitive: primitive_index,
-        });
-    }
+    validate_tex_coords(&tex_coords, positions.len(), mesh, primitive_index)?;
+    let lightmap_tex_coords = if lightmapped {
+        let coordinates: Vec<[f32; 2]> = reader
+            .read_tex_coords(1)
+            .ok_or(ImportError::MissingLightmapTexCoords {
+                mesh,
+                primitive: primitive_index,
+            })?
+            .into_f32()
+            .collect();
+        validate_tex_coords(&coordinates, positions.len(), mesh, primitive_index)?;
+        Some(coordinates)
+    } else {
+        None
+    };
 
     let indices: Vec<u32> = match reader.read_indices() {
         Some(reader) => reader.into_u32().collect(),
@@ -514,7 +660,11 @@ fn import_primitive(
             tex_coord,
         })
         .collect();
-    Ok(MeshData { vertices, indices })
+    Ok(MeshData {
+        vertices,
+        lightmap_tex_coords,
+        indices,
+    })
 }
 
 fn node_sound(node: &Node<'_>, world: &Mat4) -> Result<Option<MapSound>> {

@@ -51,6 +51,40 @@ blender -b --python tools/reactor-map/build.py -- --style painted \
 
 Rebuild both together, because a test compares their geometry.
 
+### Separate lightmaps
+
+`--lightmapped` writes the same geometry with sharp repeating textures and the
+baked light in separate images. The bundled `reactor_painted_lightmapped.glb`
+uses this format; `reactor_painted_lit.glb` remains the default. Select the
+lightmapped map with `--map reactor_painted_lightmapped`.
+
+```sh
+blender -b --python tools/reactor-map/build.py -- --style painted \
+  --textures target/reactor-map/textures --work target/reactor-map/painted-work \
+  --samples 128 --exposure 1.7 --reuse \
+  --lightmapped target/reactor-map/lightmap-v1/reactor_painted_lightmapped.glb \
+  --reference spawn hall_side cargo coolant deck
+```
+
+Leave out `--reuse` if the work directory has no finished bake. A `.json`
+manifest next to the map lists the encoding, tonemap, samplers, sizes, cameras,
+and probe points with expected colors. `--reference` renders `VIEW.png` and, for
+the released map, `VIEW_released.png` into `reference/`.
+
+Each lightmapped material has this `extras` entry, and its primitive has
+`TEXCOORD_1`:
+
+```json
+{"lightmap": {"version": 1, "texture": 0, "texCoord": 1, "scale": 8.535,
+              "encoding": "srgb8-scaled-linear"}}
+```
+
+The shader multiplies base color, the sRGB-decoded lightmap, and `scale`, then
+applies the tonemap from the manifest. The light already contains exposure and
+ambient. Materials without the entry are already tonemapped. Lightmaps must be
+sampled without anisotropy, which glTF cannot express. Painted edge highlights
+are left out.
+
 To change only the sounds, edit `emitters.py`. This needs neither Blender nor a
 new bake:
 

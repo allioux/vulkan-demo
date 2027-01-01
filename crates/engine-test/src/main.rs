@@ -2,7 +2,7 @@ mod demo;
 
 use std::sync::Arc;
 
-use demo::{Demo, DemoAssets, create_object_descs, run_destruction_cycle};
+use demo::{Demo, DemoAssets, create_object_descs, run_destruction_cycle, run_lightmap_cycle};
 use eyre::{Report, Result, WrapErr};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -162,10 +162,12 @@ impl Application {
             let mut demo = Demo::new(&mut renderer, objects)?;
             if run_self_test {
                 run_destruction_cycle(&mut renderer, &mut demo, frames_in_flight)?;
+                run_lightmap_cycle(&mut renderer, &demo, frames_in_flight)?;
             }
             renderer.validation_log().check()?;
             if run_self_test {
                 println!("Vulkan destruction self-test passed");
+                println!("Vulkan lightmap self-test passed");
             }
             Ok((renderer, demo))
         })();

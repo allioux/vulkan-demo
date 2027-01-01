@@ -21,7 +21,7 @@ use eyre::{Report, Result, WrapErr};
 use gui::Gui;
 use retry::RetryState;
 use stats::StatsOverlay;
-use viewer::{Viewer, ViewerAssets};
+use viewer::{Viewer, ViewerAssets, ViewerShaders};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
@@ -246,7 +246,11 @@ impl Application {
         };
         let ViewerAssets {
             config,
-            shaders,
+            shaders:
+                ViewerShaders {
+                    textured,
+                    lightmapped,
+                },
             map,
         } = assets;
         let sounds = map.sounds.clone();
@@ -284,9 +288,11 @@ impl Application {
                 joined_or_none(&instance_info.extensions)
             );
             println!("  layers: {}", joined_or_none(&instance_info.layers));
-            let program =
-                renderer.create_shader_program(shaders, ShaderInterface::TexturedMaterial)?;
-            let viewer = Viewer::new(&mut renderer, program, map)?;
+            let textured_program =
+                renderer.create_shader_program(textured, ShaderInterface::TexturedMaterial)?;
+            let lightmapped_program = renderer
+                .create_shader_program(lightmapped, ShaderInterface::LightmappedMaterial)?;
+            let viewer = Viewer::new(&mut renderer, textured_program, lightmapped_program, map)?;
             renderer.validation_log().check()?;
             Ok((renderer, viewer))
         })();

@@ -43,6 +43,7 @@ pub(crate) struct DrawCommand {
     pub(crate) model: Mat4,
     pub(crate) base_color_factor: [f32; 4],
     pub(crate) vertex_buffer: vk::Buffer,
+    pub(crate) lightmap_vertex_buffer: Option<vk::Buffer>,
     pub(crate) index_buffer: vk::Buffer,
     pub(crate) index_count: u32,
     pub(crate) descriptor_set: vk::DescriptorSet,
@@ -566,7 +567,16 @@ impl Base {
                     );
                     bound_pipeline = Some(draw.pipeline);
                 }
-                device.cmd_bind_vertex_buffers(command_buffer, 0, &[draw.vertex_buffer], &[0]);
+                if let Some(lightmap_vertex_buffer) = draw.lightmap_vertex_buffer {
+                    device.cmd_bind_vertex_buffers(
+                        command_buffer,
+                        0,
+                        &[draw.vertex_buffer, lightmap_vertex_buffer],
+                        &[0, 0],
+                    );
+                } else {
+                    device.cmd_bind_vertex_buffers(command_buffer, 0, &[draw.vertex_buffer], &[0]);
+                }
                 device.cmd_bind_index_buffer(
                     command_buffer,
                     draw.index_buffer,

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use engine::{
-    Camera, MaterialDesc, MeshId, ObjectDesc, RenderError, Renderer, RendererConfig,
+    Camera, LightmapDesc, MaterialDesc, MeshId, ObjectDesc, RenderError, Renderer, RendererConfig,
     RendererRequirements, Scene, ShaderProgramId, ShaderSet, ShaderSource, TextureFormat,
     TextureId, TextureRequirement,
 };
@@ -11,9 +11,14 @@ use crate::{
     gltf::{ImportError, MapData, load},
 };
 
+pub(crate) struct ViewerShaders {
+    pub(crate) textured: ShaderSet,
+    pub(crate) lightmapped: ShaderSet,
+}
+
 pub(crate) struct ViewerAssets {
     pub(crate) config: RendererConfig,
-    pub(crate) shaders: ShaderSet,
+    pub(crate) shaders: ViewerShaders,
     pub(crate) map: MapData,
 }
 
@@ -32,16 +37,28 @@ impl ViewerAssets {
     }
 }
 
-fn viewer_shaders() -> ShaderSet {
-    ShaderSet {
-        vertex: ShaderSource::new(
-            include_bytes!(concat!(env!("OUT_DIR"), "/shader_vert.spv")).to_vec(),
-            "main",
-        ),
-        fragment: ShaderSource::new(
-            include_bytes!(concat!(env!("OUT_DIR"), "/shader_frag.spv")).to_vec(),
-            "main",
-        ),
+fn viewer_shaders() -> ViewerShaders {
+    ViewerShaders {
+        textured: ShaderSet {
+            vertex: ShaderSource::new(
+                include_bytes!(concat!(env!("OUT_DIR"), "/shader_vert.spv")).to_vec(),
+                "main",
+            ),
+            fragment: ShaderSource::new(
+                include_bytes!(concat!(env!("OUT_DIR"), "/shader_frag.spv")).to_vec(),
+                "main",
+            ),
+        },
+        lightmapped: ShaderSet {
+            vertex: ShaderSource::new(
+                include_bytes!(concat!(env!("OUT_DIR"), "/lightmapped_vert.spv")).to_vec(),
+                "main",
+            ),
+            fragment: ShaderSource::new(
+                include_bytes!(concat!(env!("OUT_DIR"), "/lightmapped_frag.spv")).to_vec(),
+                "main",
+            ),
+        },
     }
 }
 
@@ -53,7 +70,8 @@ pub(crate) struct Viewer {
 impl Viewer {
     pub(crate) fn new(
         renderer: &mut Renderer,
-        program: ShaderProgramId,
+        textured_program: ShaderProgramId,
+        lightmapped_program: ShaderProgramId,
         map: MapData,
     ) -> Result<Self, RenderError> {
         let MapData {
@@ -71,11 +89,22 @@ impl Viewer {
         let materials = materials
             .into_iter()
             .map(|material| {
+                let program = if material.lightmap.is_some() {
+                    lightmapped_program
+                } else {
+                    textured_program
+                };
+                let lightmap = material.lightmap.map(|lightmap| LightmapDesc {
+                    texture: textures[lightmap.texture],
+                    sampler: lightmap.sampler,
+                    scale: lightmap.scale,
+                });
                 renderer.create_material(MaterialDesc {
                     program,
                     base_color: textures[material.base_color_texture],
                     base_color_factor: material.base_color_factor,
                     sampler: material.sampler,
+                    lightmap,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;

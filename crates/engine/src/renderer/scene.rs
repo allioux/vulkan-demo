@@ -61,11 +61,19 @@ impl SceneOps for GpuResources {
     type Error = RenderError;
 
     fn create_object(&mut self, desc: ObjectDesc) -> Result<ObjectId> {
-        if self.meshes.get(desc.mesh).is_none() {
-            return Err(RenderError::InvalidMeshId(desc.mesh));
-        }
-        if self.materials.get(desc.material).is_none() {
-            return Err(RenderError::InvalidMaterialId(desc.material));
+        let mesh = self
+            .meshes
+            .get(desc.mesh)
+            .ok_or(RenderError::InvalidMeshId(desc.mesh))?;
+        let material = self
+            .materials
+            .get(desc.material)
+            .ok_or(RenderError::InvalidMaterialId(desc.material))?;
+        if material.is_lightmapped() && !mesh.has_lightmap_tex_coords() {
+            return Err(RenderError::MissingLightmapTexCoords {
+                mesh: desc.mesh,
+                material: desc.material,
+            });
         }
         Ok(self.objects.insert(desc))
     }
@@ -165,11 +173,24 @@ impl GpuScene {
             .textures
             .get(desc.base_color)
             .ok_or(RenderError::InvalidTextureId(desc.base_color))?;
+        let lightmap_texture = desc
+            .lightmap
+            .map(|lightmap| {
+                self.resources
+                    .textures
+                    .get(lightmap.texture)
+                    .ok_or(RenderError::InvalidTextureId(lightmap.texture))
+            })
+            .transpose()?;
+        desc.validate_interface(program.interface())?;
+        let base_color_factor = desc.validated_base_color_factor()?;
         let material = GpuMaterial::new(
             base,
             desc,
+            base_color_factor,
             program.descriptor_set_layout(),
             texture,
+            lightmap_texture,
             &self.camera_buffers,
         )?;
         Ok(self.resources.materials.insert(material))
@@ -268,10 +289,9 @@ impl GpuScene {
     }
 
     fn texture_is_referenced(&self, id: TextureId) -> bool {
-        self.resources
-            .materials
-            .iter()
-            .any(|(_, material)| material.texture_id() == id)
+        self.resources.materials.iter().any(|(_, material)| {
+            material.texture_id() == id || material.lightmap_texture_id() == Some(id)
+        })
     }
 
     fn mesh_is_referenced(&self, id: MeshId) -> bool {
@@ -318,12 +338,21 @@ impl GpuScene {
                     .meshes
                     .get(object.mesh)
                     .expect("object mesh must exist");
+                let lightmap_vertex_buffer = if material.is_lightmapped() {
+                    Some(
+                        mesh.lightmap_vertex_buffer()
+                            .expect("lightmapped objects require UV1 coordinates"),
+                    )
+                } else {
+                    None
+                };
                 DrawCommand {
                     pipeline: program.pipeline(),
                     pipeline_layout: program.pipeline_layout(),
                     model: object.transform.to_matrix(),
                     base_color_factor: material.base_color_factor(),
                     vertex_buffer: mesh.vertex_buffer(),
+                    lightmap_vertex_buffer,
                     index_buffer: mesh.index_buffer(),
                     index_count: mesh.index_count(),
                     descriptor_set: material.descriptor_set(frame_index),
