@@ -55,8 +55,7 @@ Rebuild both together, because a test compares their geometry.
 
 `--lightmapped` writes the same geometry with sharp repeating textures and the
 baked light in separate images. The bundled `reactor_painted_lightmapped.glb`
-uses this format; `reactor_painted_lit.glb` remains the default. Select the
-lightmapped map with `--map reactor_painted_lightmapped`.
+uses this format. Select it with `--map reactor_painted_lightmapped`.
 
 ```sh
 blender -b --python tools/reactor-map/build.py -- --style painted \

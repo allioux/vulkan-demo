@@ -8,6 +8,7 @@ use engine::{
 
 use crate::{
     camera_controller::CameraController,
+    collision::CollisionWorld,
     gltf::{ImportError, MapData, load},
 };
 
@@ -80,6 +81,7 @@ impl Viewer {
             materials,
             instances,
             sounds: _,
+            collision,
         } = map;
         let meshes: Vec<MeshId> = meshes
             .into_iter()
@@ -128,7 +130,7 @@ impl Viewer {
             far_plane: 1000.0,
         };
         Ok(Self {
-            controller: CameraController::new(camera),
+            controller: CameraController::new(camera, CollisionWorld::new(collision)),
             scene,
         })
     }

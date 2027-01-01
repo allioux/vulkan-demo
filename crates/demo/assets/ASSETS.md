@@ -14,8 +14,7 @@ textures, for the unlit renderer.
 `reactor_painted_lightmapped.glb` has the same geometry with repeating albedo
 textures and five separate 4096x4096 baked lightmap pages. Lightmap metadata is
 stored in material `extras.lightmap`, with UV1 in `TEXCOORD_1`. Painted bevel/AO
-edge modulation is omitted. Select it with `--map reactor_painted_lightmapped`;
-`reactor_painted_lit.glb` remains the default.
+edge modulation is omitted.
 
 `reactor_painted.glb` has the same geometry without lighting, grouped by
 material, with repeating albedo and tangent-space normal textures plus `NORMAL`
@@ -36,7 +35,25 @@ The maps also place their sounds, as nodes with these custom properties:
 
 `tools/reactor-map/emitters.py` lists them.
 
+## Dream Garden
+
+`dream_garden.glb` is an original map created for this project by
+`tools/dream-garden-map`, in the style of 1970s science fiction films. All
+geometry, including the giant heads, and all textures are procedural. It is the
+default map.
+
+It has repeating surface textures and separate baked lightmaps, in the same
+format as `reactor_painted_lightmapped.glb`. The light has no highlights or
+reflections, because those depend on the viewer. The sounds are listed in
+`tools/dream-garden-map/world.py`.
+
+## Collisions
+
+Players collide with the nodes that have the custom property `collision: true`,
+which are never drawn. Without any, as in the reactor maps, they collide with
+everything visible. Dream Garden leaves out its foliage this way.
+
 ## Sounds
 
 The loops in `sounds/` are synthesized by `tools/sounds/generate.py`. They use
-no recordings.
+no recordings. `dream_garden.py` in that folder makes the ones of Dream Garden.

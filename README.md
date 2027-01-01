@@ -11,7 +11,9 @@ Download the launcher from the [latest release](https://github.com/allioux/vulka
 ## Controls
 
 - **WASD:** move.
-- **Q / E:** move down or up.
+- **Space:** jump.
+- **F:** switch between walking and flying.
+- **Q / E:** move down or up while flying.
 - **Shift:** move faster.
 - **Click:** capture the mouse.
 - **Escape:** release the mouse; press again to exit.

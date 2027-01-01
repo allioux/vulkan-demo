@@ -12,10 +12,10 @@ Usage: demo [--map] [MAP]
 MAP is a bundled map name, such as `reactor_painted`, or a path to a .glb/.gltf file.
 
 Options:
-  -m, --map <MAP>  Map to load [default: reactor_painted_lit]
+  -m, --map <MAP>  Map to load [default: dream_garden]
   -h, --help       Print this help";
 
-const DEFAULT_MAP: &str = "reactor_painted_lit";
+const DEFAULT_MAP: &str = "dream_garden";
 const MAP_EXTENSIONS: [&str; 2] = ["glb", "gltf"];
 
 #[derive(Debug, PartialEq)]
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn defaults_to_the_painted_reactor() {
-        let expected = Command::View(assets().join("reactor_painted_lit.glb"));
+        let expected = Command::View(assets().join("dream_garden.glb"));
         assert_eq!(run(&[]).unwrap(), expected);
     }
 

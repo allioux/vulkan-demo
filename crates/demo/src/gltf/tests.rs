@@ -8,6 +8,10 @@ use super::*;
 /// An asymmetric open room that exposes axis, scale, winding, and UV mistakes:
 /// a textured floor, two coloured walls, and a transformed two-material cube.
 fn map() -> MapData {
+    map_with(|_| {})
+}
+
+fn map_with(change: impl FnOnce(&mut Value)) -> MapData {
     const VERTEX: usize = 34962;
     const INDEX: usize = 34963;
     let floor: [f32; 12] = [-4., 0., -3., -4., 0., 3., 4., 0., 3., 4., 0., -3.];
@@ -81,7 +85,7 @@ fn map() -> MapData {
     push(quad, INDEX, 5123, 6, "SCALAR");
 
     let colored = |color: [f32; 4]| json!({"pbrMetallicRoughness": {"baseColorFactor": color}});
-    let document = json!({
+    let mut document = json!({
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0, 1, 2, 3]}],
@@ -125,6 +129,7 @@ fn map() -> MapData {
         "accessors": accessors,
         "buffers": [{"byteLength": binary.len()}]
     });
+    change(&mut document);
     // Distinct colours and non-opaque alpha check orientation and opacity.
     let image = ImageData {
         pixels: vec![
@@ -264,6 +269,44 @@ fn loads_reactor_maps_with_matching_geometry() {
         }
         assert!(textured_count > 0);
         assert!(clamped_count > 0);
+    }
+}
+
+#[test]
+fn loads_dream_garden_map() {
+    let map = load_without_images("dream_garden.glb");
+    assert!(!map.meshes.is_empty());
+    assert!(!map.collision.is_empty());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    assert!(map.sounds.len() > 1);
+    for sound in &map.sounds {
+        assert!(assets.join(format!("sounds/{}.flac", sound.name)).is_file());
+    }
+
+    let lightmaps: Vec<_> = map.materials.iter().filter_map(|m| m.lightmap).collect();
+    assert!(lightmaps.len() > 40);
+    for lightmap in lightmaps {
+        assert_eq!(lightmap.sampler.address_mode, AddressMode::ClampToEdge);
+        assert_eq!(lightmap.sampler.max_mip_level, Some(1));
+    }
+}
+
+#[test]
+fn collision_shapes_are_solid_but_invisible() {
+    let visible = map();
+    let drawn: usize = visible.meshes.iter().map(|mesh| mesh.indices.len()).sum();
+    assert!(visible.collision.len() * 3 >= drawn);
+    // The floor lies level in the Z-up world.
+    assert!(visible.collision[0].iter().all(|point| point.z == 0.0));
+
+    let map = map_with(|document| {
+        document["nodes"][0]["extras"] = json!({"collision": true});
+    });
+    assert_eq!(map.instances.len() + 1, visible.instances.len());
+    assert!(map.meshes.len() < visible.meshes.len());
+    assert_eq!(map.collision.len(), 2);
+    for instance in &map.instances {
+        assert!(instance.mesh < map.meshes.len());
     }
 }
 

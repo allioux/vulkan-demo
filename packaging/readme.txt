@@ -26,18 +26,18 @@ Linux (64-bit)
   Extract the archive and run ./demo.
 
 
-OPTIONAL LIGHTMAPPED MAP
+OTHER MAPS
 
-The default map is reactor_painted_lit. To select the lightmapped version:
+The default map is dream_garden. To play the space station instead:
 
 Windows
-  demo.exe --map reactor_painted_lightmapped
+  demo.exe --map reactor_painted_lit
 
 macOS
-  demo.app/Contents/MacOS/demo --map reactor_painted_lightmapped
+  demo.app/Contents/MacOS/demo --map reactor_painted_lit
 
 Linux
-  ./demo --map reactor_painted_lightmapped
+  ./demo --map reactor_painted_lit
 
 
 IF IT DOES NOT START

@@ -11,7 +11,9 @@ use gltf::{
     texture::{MagFilter, MinFilter, Sampler, WrappingMode},
 };
 use image::{DynamicImage, ImageBuffer};
-use nalgebra_glm::Mat4;
+use nalgebra_glm::{Mat4, vec3};
+
+use crate::collision::Triangle;
 
 #[derive(Debug)]
 pub(crate) struct MapData {
@@ -20,6 +22,8 @@ pub(crate) struct MapData {
     pub(crate) materials: Vec<MapMaterial>,
     pub(crate) instances: Vec<MapInstance>,
     pub(crate) sounds: Vec<MapSound>,
+    /// Solid triangles in world space.
+    pub(crate) collision: Vec<Triangle>,
 }
 
 /// A looping sound placed in the map.
@@ -74,6 +78,13 @@ pub(crate) struct MapInstance {
     pub(crate) mesh: usize,
     pub(crate) material: usize,
     pub(crate) transform: Transform,
+}
+
+#[derive(Default)]
+struct SceneContents {
+    instances: Vec<MapInstance>,
+    solids: Vec<MapInstance>,
+    sounds: Vec<MapSound>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -259,12 +270,27 @@ fn import_document(
         .default_scene()
         .or_else(|| document.scenes().next())
         .ok_or(ImportError::NoScene)?;
-    let mut instances = Vec::new();
-    let mut sounds = Vec::new();
+    let mut contents = SceneContents::default();
     let conversion = yup_to_zup();
     for node in scene.nodes() {
-        visit_node(node, &conversion, &bindings, &mut instances, &mut sounds)?;
+        visit_node(node, &conversion, &bindings, &mut contents)?;
     }
+    let SceneContents {
+        mut instances,
+        solids,
+        sounds,
+    } = contents;
+    // Maps without simplified collision shapes collide with what is visible.
+    let solid = if solids.is_empty() {
+        &instances
+    } else {
+        &solids
+    };
+    let collision = solid
+        .iter()
+        .flat_map(|instance| world_triangles(&meshes[instance.mesh], &instance.transform))
+        .collect();
+    let meshes = keep_visible(meshes, &mut instances);
 
     Ok(MapData {
         meshes,
@@ -272,6 +298,7 @@ fn import_document(
         materials,
         instances,
         sounds,
+        collision,
     })
 }
 
@@ -703,6 +730,51 @@ fn node_sound(node: &Node<'_>, world: &Mat4) -> Result<Option<MapSound>> {
     }))
 }
 
+/// Nodes with the custom property `collision: true` are solid but invisible.
+fn is_collision_shape(node: &Node<'_>) -> bool {
+    node.extras().as_ref().is_some_and(|extras| {
+        serde_json::from_str::<serde_json::Value>(extras.get())
+            .is_ok_and(|value| value["collision"] == true)
+    })
+}
+
+fn world_triangles<'a>(
+    mesh: &'a MeshData,
+    transform: &'a Transform,
+) -> impl Iterator<Item = Triangle> + 'a {
+    let model = Mat4::from_fn(|row, column| transform.model[column][row]);
+    mesh.indices.as_chunks::<3>().0.iter().map(move |corners| {
+        std::array::from_fn(|corner| {
+            let [x, y, z] = mesh.vertices[corners[corner] as usize].position;
+            (model * vec3(x, y, z).push(1.0)).xyz()
+        })
+    })
+}
+
+/// Drops meshes that no instance draws, so that they take no graphics memory.
+fn keep_visible(meshes: Vec<MeshData>, instances: &mut [MapInstance]) -> Vec<MeshData> {
+    let mut used = vec![false; meshes.len()];
+    for instance in instances.iter() {
+        used[instance.mesh] = true;
+    }
+    let mut next = 0;
+    let indices: Vec<usize> = used
+        .iter()
+        .map(|used| {
+            next += usize::from(*used);
+            next.saturating_sub(1)
+        })
+        .collect();
+    for instance in instances {
+        instance.mesh = indices[instance.mesh];
+    }
+    meshes
+        .into_iter()
+        .zip(used)
+        .filter_map(|(mesh, used)| used.then_some(mesh))
+        .collect()
+}
+
 fn yup_to_zup() -> Mat4 {
     Mat4::new(
         1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
@@ -719,8 +791,7 @@ fn visit_node(
     node: Node<'_>,
     parent: &Mat4,
     bindings: &[Vec<PrimitiveBinding>],
-    instances: &mut Vec<MapInstance>,
-    sounds: &mut Vec<MapSound>,
+    contents: &mut SceneContents,
 ) -> Result<()> {
     if node.skin().is_some() {
         return Err(ImportError::SkinnedNode { node: node.index() });
@@ -734,17 +805,22 @@ fn visit_node(
     let transform = transform_from_matrix(&world);
 
     if let Some(mesh) = node.mesh() {
+        let list = if is_collision_shape(&node) {
+            &mut contents.solids
+        } else {
+            &mut contents.instances
+        };
         for binding in &bindings[mesh.index()] {
-            instances.push(MapInstance {
+            list.push(MapInstance {
                 mesh: binding.mesh,
                 material: binding.material,
                 transform,
             });
         }
     }
-    sounds.extend(node_sound(&node, &world)?);
+    contents.sounds.extend(node_sound(&node, &world)?);
     for child in node.children() {
-        visit_node(child, &world, bindings, instances, sounds)?;
+        visit_node(child, &world, bindings, contents)?;
     }
     Ok(())
 }
