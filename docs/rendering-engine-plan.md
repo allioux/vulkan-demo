@@ -3,7 +3,7 @@
 ## Objective
 
 Turn this project into a reusable rendering engine library, with `engine-test` as a
-small Viking-room smoke test and `demo` as a free-camera glTF map demo.
+small Viking-room smoke test and `demo` as a walkable glTF map demo.
 
 The refactor should preserve the working Vulkan 1.4 renderer, including Linux
 and macOS support, batched staged texture uploads, resize handling, and
@@ -21,7 +21,7 @@ validation-clean shutdown.
   setup, two-object composition, and the destruction self-test. Both objects
   share one mesh but have independent materials, textures, and transforms.
 - `crates/demo/src/main.rs` owns the interactive event loop, input, and
-  retry policy. `camera_controller.rs` owns the free camera, `gltf.rs` owns
+  retry policy. `camera_controller.rs` owns the player's camera, `gltf.rs` owns
   the restricted importer, and `viewer.rs` uploads the flattened map scene.
   The demo also owns its shaders and original asymmetric test asset.
 - `crates/engine/src/renderer.rs` owns the public `Renderer`/`RendererConfig`
@@ -132,7 +132,7 @@ crates/
     ├── build.rs            # Viewer shader compilation
     ├── src/
     │   ├── main.rs         # Interactive event loop and retry policy
-    │   ├── camera_controller.rs # Free-camera controller
+    │   ├── camera_controller.rs # Player's camera and keys
     │   ├── retry.rs        # Bounded recreation backoff
     │   ├── gltf.rs         # Restricted static glTF importer
     │   ├── gltf/           # Importer tests
@@ -176,7 +176,7 @@ cargo run -p engine-test -- --self-test
 
 ### `demo` binary
 
-- Interactive event loop, free-camera input, and bounded recreation retry.
+- Interactive event loop, player input, and bounded recreation retry.
 - Restricted static glTF import and original test-asset provenance.
 - Map resource upload and flattened scene composition.
 - Viewer-specific error presentation.

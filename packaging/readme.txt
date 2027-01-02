@@ -4,13 +4,9 @@ CONTROLS
   Escape        release the mouse
   W A S D       move
   Space         jump
-  F             switch between walking and flying
-  Q / E         down / up while flying
   Shift         move faster
   M             mute
   F3            show or hide the performance window
-
-You walk, and walls stop you. While flying, you go through them.
 
 
 STARTING THE GAME

@@ -51,8 +51,6 @@ fn control_key(event: &KeyEvent) -> Option<ControlKey> {
         KeyCode::KeyS => Some(ControlKey::Backward),
         KeyCode::KeyA => Some(ControlKey::Left),
         KeyCode::KeyD => Some(ControlKey::Right),
-        KeyCode::KeyE => Some(ControlKey::Up),
-        KeyCode::KeyQ => Some(ControlKey::Down),
         KeyCode::Space => Some(ControlKey::Jump),
         KeyCode::ShiftLeft | KeyCode::ShiftRight => Some(ControlKey::Speed),
         _ => None,
@@ -174,16 +172,6 @@ impl Application {
                 let mut volume = audio.volume();
                 volume.muted = !volume.muted;
                 audio.set_volume(volume);
-            }
-            return;
-        }
-
-        if event.state == ElementState::Pressed
-            && !event.repeat
-            && event.physical_key == PhysicalKey::Code(KeyCode::KeyF)
-        {
-            if let Some(viewer) = self.viewer.as_mut() {
-                viewer.controller.toggle_flying();
             }
             return;
         }
@@ -439,7 +427,6 @@ impl ApplicationHandler for Application {
             }
         };
         println!("Controls: WASD move, Shift for speed, Space to jump.");
-        println!("F switches between walking and flying, where Q/E move down/up.");
         println!("Click to capture the mouse; Esc releases it, then Esc again exits.");
         println!("F3 shows or hides the performance window. M mutes the sound.");
         self.gui = Some(Gui::new(&window));

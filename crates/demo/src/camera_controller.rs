@@ -8,8 +8,6 @@ use crate::{
     walker::{Intent, Walker},
 };
 
-const MOVE_SPEED: f32 = 3.0;
-const FAST_MULTIPLIER: f32 = 4.0;
 const LOOK_SENSITIVITY: f32 = 0.003;
 const MAX_FRAME_DELTA: Duration = Duration::from_millis(100);
 const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.001;
@@ -20,8 +18,6 @@ pub(crate) enum ControlKey {
     Backward,
     Left,
     Right,
-    Up,
-    Down,
     Jump,
     Speed,
 }
@@ -32,8 +28,6 @@ struct Keys {
     backward: bool,
     left: bool,
     right: bool,
-    up: bool,
-    down: bool,
     jump: bool,
     speed: bool,
 }
@@ -55,13 +49,11 @@ pub(crate) struct CameraController {
     pitch: f32,
     keys: Keys,
     mouse_delta: (f64, f64),
-    /// What a walking player collides with. Without it, the camera always flies.
+    /// What the player walks on. Without it, the camera stays in place.
     ground: Option<(CollisionWorld, Walker)>,
-    flying: bool,
 }
 
 impl CameraController {
-    /// Walks if there is something to walk on, and flies otherwise.
     pub(crate) fn new(camera: Camera, world: Option<CollisionWorld>) -> Self {
         let direction = vec3(
             camera.target[0] - camera.eye[0],
@@ -77,18 +69,7 @@ impl CameraController {
             pitch: direction[2].atan2(horizontal_distance),
             keys: Keys::default(),
             mouse_delta: (0.0, 0.0),
-            flying: world.is_none(),
             ground: world.map(|world| (world, Walker::new(camera.eye.into()))),
-        }
-    }
-
-    /// Switches between walking and flying, from the current position.
-    pub(crate) fn toggle_flying(&mut self) {
-        if let Some((_, walker)) = &mut self.ground {
-            self.flying = !self.flying;
-            if !self.flying {
-                walker.teleport(self.camera.eye.into());
-            }
         }
     }
 
@@ -102,8 +83,6 @@ impl CameraController {
             ControlKey::Backward => &mut self.keys.backward,
             ControlKey::Left => &mut self.keys.left,
             ControlKey::Right => &mut self.keys.right,
-            ControlKey::Up => &mut self.keys.up,
-            ControlKey::Down => &mut self.keys.down,
             ControlKey::Jump => &mut self.keys.jump,
             ControlKey::Speed => &mut self.keys.speed,
         };
@@ -130,7 +109,7 @@ impl CameraController {
 
         let delta = delta.min(MAX_FRAME_DELTA);
         let eye = match &mut self.ground {
-            Some((world, walker)) if !self.flying => {
+            Some((world, walker)) => {
                 let forward = vec3(self.yaw.cos(), self.yaw.sin(), 0.0);
                 let direction = self.keys.direction(forward, self.yaw);
                 let intent = Intent {
@@ -141,32 +120,11 @@ impl CameraController {
                 walker.advance(world, &intent, delta);
                 walker.eye()
             }
-            _ => self.fly(delta),
+            None => self.camera.eye.into(),
         };
         let target = eye + self.forward();
         self.camera.eye = eye.into();
         self.camera.target = target.into();
-    }
-
-    fn fly(&self, delta: Duration) -> Vec3 {
-        let mut movement = self.keys.direction(self.forward(), self.yaw);
-        if self.keys.up || self.keys.jump {
-            movement += Vec3::z();
-        }
-        if self.keys.down {
-            movement -= Vec3::z();
-        }
-
-        let speed = if self.keys.speed {
-            MOVE_SPEED * FAST_MULTIPLIER
-        } else {
-            MOVE_SPEED
-        };
-        let eye = Vec3::from(self.camera.eye);
-        match movement.try_normalize(1e-6) {
-            Some(direction) => eye + direction * (speed * delta.as_secs_f32()),
-            None => eye,
-        }
     }
 
     fn forward(&self) -> Vec3 {
@@ -198,33 +156,21 @@ mod tests {
         CameraController::new(CAMERA, None)
     }
 
-    #[test]
-    fn walks_level_and_switches_to_flying() {
-        let floor = quad([-50., -50., -2.], [100., 0., 0.], [0., 100., 0.]);
-        let mut controller = CameraController::new(CAMERA, CollisionWorld::new(floor.to_vec()));
-        controller.add_mouse_delta((0.0, 100.0));
-        controller.set_key(ControlKey::Forward, true);
+    /// Stands on a wide floor, with the eyes at the origin.
+    fn standing() -> CameraController {
+        let floor = quad([-50.0, -50.0, -1.65], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0]);
+        CameraController::new(CAMERA, CollisionWorld::new(floor.to_vec()))
+    }
+
+    /// Returns where a second of walking with the keys leads.
+    fn walk(mut controller: CameraController, keys: &[ControlKey]) -> [f32; 3] {
+        for key in keys {
+            controller.set_key(*key, true);
+        }
         for _ in 0..60 {
             controller.update(Duration::from_millis(16));
         }
-        let eye = controller.camera().eye;
-        assert!(eye[0] > 3.0);
-        assert!((eye[2] + 0.35).abs() < 0.01, "{eye:?}");
-
-        // The view points down, so flying forward goes through the floor.
-        controller.toggle_flying();
-        for _ in 0..200 {
-            controller.update(Duration::from_millis(16));
-        }
-        assert!(controller.camera().eye[2] < -2.0);
-    }
-
-    #[test]
-    fn stays_in_the_air_without_ground() {
-        let mut controller = controller();
-        controller.toggle_flying();
-        controller.update(Duration::from_millis(100));
-        assert_vec_close(controller.camera().eye, [0.0; 3]);
+        controller.camera().eye
     }
 
     fn assert_vec_close(actual: [f32; 3], expected: [f32; 3]) {
@@ -239,51 +185,54 @@ mod tests {
     }
 
     #[test]
-    fn forward_moves_along_the_view() {
-        let mut controller = controller();
-        controller.set_key(ControlKey::Forward, true);
-        controller.update(Duration::from_millis(100));
-
-        let camera = controller.camera();
-        assert_vec_close(camera.eye, [0.3, 0.0, 0.0]);
-        assert_vec_close(camera.target, [1.3, 0.0, 0.0]);
+    fn walks_level_wherever_the_player_looks() {
+        for mouse_y in [-100.0, 0.0, 100.0] {
+            let mut controller = standing();
+            controller.add_mouse_delta((0.0, mouse_y));
+            let eye = walk(controller, &[ControlKey::Forward]);
+            assert!(eye[0] > 3.0, "{eye:?}");
+            assert!(eye[1].abs() < 0.01 && eye[2].abs() < 0.01, "{eye:?}");
+        }
     }
 
     #[test]
-    fn diagonal_movement_is_normalized() {
-        let mut controller = controller();
-        controller.set_key(ControlKey::Forward, true);
-        controller.set_key(ControlKey::Right, true);
-        controller.update(Duration::from_millis(100));
+    fn stays_in_place_without_ground() {
+        let eye = walk(controller(), &[ControlKey::Forward, ControlKey::Jump]);
+        assert_vec_close(eye, [0.0; 3]);
+    }
 
+    #[test]
+    fn diagonal_movement_is_not_faster() {
+        let straight = walk(standing(), &[ControlKey::Forward]);
+        let diagonal = walk(standing(), &[ControlKey::Forward, ControlKey::Right]);
+        assert!(diagonal[0] > 0.0 && diagonal[1] < 0.0);
+        assert!((diagonal[0].hypot(diagonal[1]) - straight[0]).abs() < 0.05);
+    }
+
+    #[test]
+    fn speed_key_runs() {
+        let walking = walk(standing(), &[ControlKey::Forward]);
+        let running = walk(standing(), &[ControlKey::Forward, ControlKey::Speed]);
+        assert!(running[0] > walking[0] * 1.5);
+    }
+
+    #[test]
+    fn large_frame_deltas_are_clamped() {
+        let mut controller = standing();
+        controller.set_key(ControlKey::Forward, true);
+        controller.update(Duration::from_secs(10));
         let eye = controller.camera().eye;
-        let distance = eye.iter().map(|value| value * value).sum::<f32>().sqrt();
-        assert!((distance - 0.3).abs() < 1e-5);
-        assert!(eye[0] > 0.0);
-        assert!(eye[1] < 0.0);
+        assert!(eye[0] > 0.0 && eye[0] < 0.6, "{eye:?}");
     }
 
     #[test]
-    fn vertical_keys_move_in_world_space() {
-        let mut controller = controller();
-        controller.set_key(ControlKey::Up, true);
-        controller.update(Duration::from_millis(100));
-        assert_vec_close(controller.camera().eye, [0.0, 0.0, 0.3]);
-
-        controller.set_key(ControlKey::Up, false);
-        controller.set_key(ControlKey::Down, true);
-        controller.update(Duration::from_millis(100));
-        assert_vec_close(controller.camera().eye, [0.0; 3]);
-    }
-
-    #[test]
-    fn speed_modifier_multiplies_movement() {
-        let mut controller = controller();
+    fn clear_input_releases_keys_and_pending_look() {
+        let mut controller = standing();
         controller.set_key(ControlKey::Forward, true);
-        controller.set_key(ControlKey::Speed, true);
-        controller.update(Duration::from_millis(100));
-
-        assert_vec_close(controller.camera().eye, [1.2, 0.0, 0.0]);
+        controller.add_mouse_delta((50.0, 25.0));
+        controller.clear_input();
+        let eye = walk(controller, &[]);
+        assert!(eye.iter().all(|value| value.abs() < 0.01), "{eye:?}");
     }
 
     #[test]
@@ -316,49 +265,5 @@ mod tests {
         let camera = controller.camera();
         assert!(camera.target[2] - camera.eye[2] < -MAX_PITCH.sin() + 1e-5);
         assert!(camera.target[0] - camera.eye[0] > 1e-4);
-    }
-
-    #[test]
-    fn forward_follows_a_pitched_view() {
-        let mut controller = controller();
-        controller.add_mouse_delta((0.0, -100.0));
-        controller.update(Duration::ZERO);
-        let before = controller.camera();
-        let direction = [
-            before.target[0] - before.eye[0],
-            before.target[1] - before.eye[1],
-            before.target[2] - before.eye[2],
-        ];
-
-        controller.set_key(ControlKey::Forward, true);
-        controller.update(Duration::from_millis(100));
-        let eye = controller.camera().eye;
-        assert_vec_close(
-            eye,
-            [direction[0] * 0.3, direction[1] * 0.3, direction[2] * 0.3],
-        );
-        assert!(eye[2] > 0.0);
-    }
-
-    #[test]
-    fn large_frame_deltas_are_clamped() {
-        let mut controller = controller();
-        controller.set_key(ControlKey::Forward, true);
-        controller.update(Duration::from_secs(10));
-
-        assert_vec_close(controller.camera().eye, [0.3, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn clear_input_releases_keys_and_pending_look() {
-        let mut controller = controller();
-        controller.set_key(ControlKey::Forward, true);
-        controller.add_mouse_delta((50.0, 25.0));
-        controller.clear_input();
-        controller.update(Duration::from_secs(1));
-
-        let camera = controller.camera();
-        assert_vec_close(camera.eye, [0.0; 3]);
-        assert_vec_close(camera.target, [1.0, 0.0, 0.0]);
     }
 }
