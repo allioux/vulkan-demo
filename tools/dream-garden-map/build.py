@@ -87,8 +87,8 @@ for backend in ("OPTIX", "CUDA", "HIP"):
 sky = bpy.data.worlds.new("night")
 scene.world = sky
 sky.use_nodes = True
-sky.node_tree.nodes["Background"].inputs[0].default_value = (.20, .22, .5, 1)
-sky.node_tree.nodes["Background"].inputs[1].default_value = .05
+sky.node_tree.nodes["Background"].inputs[0].default_value = (.62, .66, 1, 1)
+sky.node_tree.nodes["Background"].inputs[1].default_value = .08
 cy = scene.cycles
 cy.max_bounces = cy.diffuse_bounces = 3
 cy.sample_clamp_indirect = 3
@@ -338,10 +338,20 @@ def split_pages():
     return out, Page("glow", [(isl, g, None) for isl, g in own])
 
 
+def soften(size, power):
+    """Large, slightly dimmer lamps blur the edges of shadows."""
+    if power >= 600:
+        size = max(size, min(size * 6, 6))
+    elif size < 2:
+        size *= 1.7
+    return size, power * .7 if power >= 1000 else power
+
+
 pages, glow = split_pages()
 log("triangles", [len(m.tri) for m in (*pages, glow)])
 for i, (kind, p, size, power, color, d, spread) in enumerate(k.lamps):
     la = bpy.data.lights.new(f"lamp{i}", kind)
+    size, power = soften(size, power)
     la.energy, la.color = power, color
     la.size, la.spread = size, math.radians(spread)
     la.shape = "DISK"
@@ -513,6 +523,8 @@ def restore_thin(clean, raw, members, limit=10):
 
 LIGHT_LIMIT = 5  # Light approaches this value close to a lamp.
 AMBIENT = .02
+CONTRAST = .6  # Below 1, dark areas are lifted and bright ones calmed...
+MIDDLE = .5  # ...around this light, which stays the same.
 LIGHT_SCALE = (LIGHT_LIMIT + WATER_GLOW) * args.exposure + AMBIENT
 
 
@@ -535,6 +547,7 @@ def finish_light(page):
             lm = restore_thin(denoise(full), raw, page.members)
         np.save(cache, lm.astype(np.float16))
     lm = lm / (1 + lm.max(-1, keepdims=True) / LIGHT_LIMIT)
+    lm *= (np.maximum(lm.max(-1, keepdims=True), 1e-4) / MIDDLE) ** (CONTRAST - 1)
     lm = lm * args.exposure + AMBIENT
     if "water" in page.names:  # It also shines by itself.
         for isl, _, px in page.members:
