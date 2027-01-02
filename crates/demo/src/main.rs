@@ -87,6 +87,9 @@ struct Application {
     suspended: bool,
     last_frame: Instant,
     cursor_grabbed: bool,
+    /// The last frame was not presented, so `RedrawRequested` may never come: on Wayland,
+    /// the signal it waits for is only sent along with a presented frame.
+    redraw_directly: bool,
 }
 
 impl Application {
@@ -104,6 +107,7 @@ impl Application {
             suspended: false,
             last_frame: Instant::now(),
             cursor_grabbed: false,
+            redraw_directly: false,
         }
     }
 
@@ -363,6 +367,7 @@ impl Application {
             self.check_validation()?;
             Ok(status)
         });
+        self.redraw_directly = !matches!(result, Ok(FrameStatus::Presented));
         match result {
             Ok(status) => self.handle_status(event_loop, status),
             Err(error) => self.handle_error(event_loop, "Failed to draw frame", error),
@@ -528,7 +533,11 @@ impl ApplicationHandler for Application {
             event_loop.set_control_flow(ControlFlow::Wait);
         } else {
             event_loop.set_control_flow(ControlFlow::Poll);
-            self.request_redraw();
+            if self.redraw_directly {
+                self.draw_frame(event_loop);
+            } else {
+                self.request_redraw();
+            }
         }
     }
 }
