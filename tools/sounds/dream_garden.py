@@ -46,13 +46,10 @@ def voice(hz, formants, rate, depth=.9, phase=0.0):
 
 
 def night(rng):
-    """Cool air above a distant open chord."""
-    out = .8 * noise(rng, 90, 900, 1.6) * swell(.125, .5)
-    out += .25 * noise(rng, 1500, 4000, 1) * swell(.1875, .2, .3)
-    for hz, slow, phase in ((D / 2, .0625, 0), (A / 2, .125, .3),
-                            (D, .0625, .5), (E, .125, .8), (A, .1875, .1)):
-        out += .22 * (tone(hz) + tone(hz + .1875)) * swell(slow, .05, phase)
-    return out
+    """A light, even breeze. Without low rumble or gusts, it stays calm."""
+    bright = .5 + .12 * tone(.125) + .08 * tone(.3125, .4)
+    return ((1 - bright) * noise(rng, 220, 800, 1.2)
+            + bright * noise(rng, 320, 1700, 1.2))
 
 
 def crickets(rng):
@@ -242,6 +239,7 @@ def spiral(rng):
     return echo(out / out.std() + .35 * air, rng, 5, .55, 2000)
 
 
-# Loudness of each file, as RMS dBFS.
-SOUNDS = {night: -36, crickets: -33, pool: -27, choir: -23, snore: -25,
-          murmur: -24, theremin: -25, glass: -25, organ: -26, spiral: -25}
+# Random seed and loudness of each file, as RMS dBFS.
+SOUNDS = {night: (6, -39), crickets: (7, -33), pool: (8, -27),
+          choir: (9, -23), snore: (10, -25), murmur: (11, -24), theremin: (12, -25),
+          glass: (13, -25), organ: (14, -26), spiral: (15, -25)}

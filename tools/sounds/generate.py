@@ -69,18 +69,20 @@ def ventilation(rng):
     return noise(rng, 60, 700, 1.4) * swell(.125, .8)
 
 
-# Loudness of each file, as RMS dBFS. Quiet sounds are quiet at any distance.
-SOUNDS = {reactor: -17, turbine: -20, bubbles: -20, cargo: -19, console: -26,
-          ventilation: -36, **dream_garden.SOUNDS}
+# Random seed and loudness of each file, as RMS dBFS. A new seed changes the
+# sound. Quiet sounds are quiet at any distance.
+SOUNDS = {reactor: (0, -17), turbine: (1, -20), bubbles: (2, -20),
+          cargo: (3, -19), console: (4, -26), ventilation: (5, -36),
+          **dream_garden.SOUNDS}
 
 
 def main():
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=True)
-    for index, (make, level) in enumerate(SOUNDS.items()):
+    for make, (seed, level) in SOUNDS.items():
         if sys.argv[2:] and make.__name__ not in sys.argv[2:]:
             continue
-        x = make(np.random.default_rng(index))
+        x = make(np.random.default_rng(seed))
         x *= 10 ** (level / 20) / x.std()
         peak = np.abs(x).max()
         if peak > .7:  # Leave room for several sounds at once.
