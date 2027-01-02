@@ -4,29 +4,32 @@ use std::thread;
 
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, ColorImage, Context, CornerRadius,
-    FontData, FontDefinitions, FontFamily, FontId, Frame, Key, Layout, Mesh, Pos2, ProgressBar,
-    Rect, RichText, Stroke, TextureHandle, TextureOptions, Vec2, ViewportBuilder, ViewportCommand,
-    Visuals,
+    Direction, FontData, FontDefinitions, FontFamily, FontId, Frame, Key, Layout, Mesh, Pos2,
+    ProgressBar, Rect, RichText, Stroke, TextWrapMode, TextureHandle, TextureOptions, UiBuilder,
+    Vec2, ViewportBuilder, ViewportCommand, Visuals,
 };
 
+use crate::maps::{MAPS, Map};
 use crate::start;
 use crate::update::{Download, Game, Next, Settings};
 
 pub(crate) const TITLE: &str = "Dream Garden";
-const PLAY: &str = "I CONSENT TO THE DREAM";
+const PLAY: &str = "START";
 const SIZE: Vec2 = Vec2::new(600.0, 380.0);
-/// Where the text starts, below the face in the picture.
-const TEXT_TOP: f32 = 264.0;
+/// Where the map titles start, below the face in the garden's picture.
+const TITLES_TOP: f32 = 250.0;
+const TITLE_SIZE: Vec2 = Vec2::new(165.0, 30.0);
+const TITLE_GAP: f32 = 16.0;
+/// Where the text starts.
+const TEXT_TOP: f32 = 290.0;
 
-/// The start of Dream Garden, at twice the window's size for sharp screens.
-const GARDEN: &[u8] = include_bytes!("../assets/garden.jpg");
 const DREAMY_FONT: &[u8] = include_bytes!("../assets/rakkas.ttf");
 
 const NIGHT: Color32 = Color32::from_rgb(8, 9, 22);
 const CREAM: Color32 = Color32::from_rgb(255, 236, 214);
-const LAMP: Color32 = Color32::from_rgb(255, 138, 48);
-const LAMP_BRIGHT: Color32 = Color32::from_rgb(255, 166, 84);
-const LAMP_DIM: Color32 = Color32::from_rgb(222, 104, 28);
+const PALE: Color32 = Color32::from_rgb(218, 219, 224);
+const PALE_BRIGHT: Color32 = Color32::from_rgb(240, 241, 245);
+const PALE_DIM: Color32 = Color32::from_rgb(178, 180, 188);
 
 #[derive(Clone)]
 enum State {
@@ -68,8 +71,11 @@ pub(crate) fn show(settings: Arc<Settings>) -> eframe::Result {
             let window = Window {
                 settings,
                 state: Arc::new(Mutex::new(State::Checking)),
-                garden: garden()
-                    .map(|picture| context.load_texture("garden", picture, TextureOptions::LINEAR)),
+                pictures: MAPS.each_ref().map(|map| {
+                    let picture = picture(map)?;
+                    Some(context.load_texture(map.name, picture, TextureOptions::LINEAR))
+                }),
+                selected: 0,
             };
             window.update(context);
             Ok(Box::new(window))
@@ -80,12 +86,14 @@ pub(crate) fn show(settings: Arc<Settings>) -> eframe::Result {
 struct Window {
     settings: Arc<Settings>,
     state: Arc<Mutex<State>>,
-    garden: Option<TextureHandle>,
+    pictures: [Option<TextureHandle>; MAPS.len()],
+    /// An index into the maps.
+    selected: usize,
 }
 
-/// The window also works without its picture.
-fn garden() -> Option<ColorImage> {
-    let picture = image::load_from_memory(GARDEN).ok()?.into_rgb8();
+/// The window also works without its pictures.
+fn picture(map: &Map) -> Option<ColorImage> {
+    let picture = image::load_from_memory(map.picture).ok()?.into_rgb8();
     let size = [picture.width() as usize, picture.height() as usize];
     Some(ColorImage::from_rgb(size, &picture))
 }
@@ -111,7 +119,7 @@ fn status(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(21.0).family(dreamy()));
 }
 
-/// Night, with the orange of the garden's lamps.
+/// Night, with pale controls that suit every map.
 fn visuals() -> Visuals {
     let mut visuals = Visuals::dark();
     visuals.override_text_color = Some(CREAM);
@@ -121,9 +129,9 @@ fn visuals() -> Visuals {
     visuals.extreme_bg_color = Color32::from_black_alpha(150);
     let widgets = &mut visuals.widgets;
     for (widget, fill) in [
-        (&mut widgets.inactive, LAMP),
-        (&mut widgets.hovered, LAMP_BRIGHT),
-        (&mut widgets.active, LAMP_DIM),
+        (&mut widgets.inactive, PALE),
+        (&mut widgets.hovered, PALE_BRIGHT),
+        (&mut widgets.active, PALE_DIM),
     ] {
         widget.weak_bg_fill = fill;
         widget.bg_stroke = Stroke::NONE;
@@ -132,16 +140,16 @@ fn visuals() -> Visuals {
     visuals
 }
 
-/// Fills the window with the garden, which fades into the night behind the text.
-fn paint_background(ui: &egui::Ui, garden: Option<&TextureHandle>) {
+/// Fills the window with a picture, which fades into the night behind the text.
+fn paint_background(ui: &egui::Ui, picture: Option<&TextureHandle>) {
     let window = ui.max_rect();
     let painter = ui.painter();
-    if let Some(garden) = garden {
+    if let Some(picture) = picture {
         let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        painter.image(garden.id(), window, whole, Color32::WHITE);
+        painter.image(picture.id(), window, whole, Color32::WHITE);
     }
     let mut shade = Mesh::default();
-    for (index, (y, alpha)) in [(200.0, 0), (TEXT_TOP, 170), (window.height(), 235)]
+    for (index, (y, alpha)) in [(190.0, 0), (TITLES_TOP, 170), (window.height(), 235)]
         .into_iter()
         .enumerate()
     {
@@ -187,7 +195,61 @@ impl Window {
     }
 
     fn play(&self, folder: &Path) {
-        *lock(&self.state) = started(start::game(folder));
+        *lock(&self.state) = started(start::game(folder, MAPS[self.selected].name));
+    }
+
+    /// Lets the player choose a map with the mouse or the arrow keys.
+    fn choose_map(&mut self, ui: &mut egui::Ui, maps: &[usize]) {
+        let Some(last) = maps.len().checked_sub(1) else {
+            return;
+        };
+        let mut place = maps.iter().position(|map| *map == self.selected);
+        let (back, forward) = ui.input(|input| {
+            (
+                input.key_pressed(Key::ArrowLeft),
+                input.key_pressed(Key::ArrowRight),
+            )
+        });
+        if back {
+            place = place.map(|place| place.saturating_sub(1));
+        }
+        if forward {
+            place = place.map(|place| (place + 1).min(last));
+        }
+        self.selected = maps[place.unwrap_or(0)];
+
+        let step = TITLE_SIZE.x + TITLE_GAP;
+        let left = ui.max_rect().center_top() + Vec2::new(-step * last as f32 / 2.0, TITLES_TOP);
+        for (place, map) in maps.iter().copied().enumerate() {
+            let center = left + Vec2::new(step * place as f32, TITLE_SIZE.y / 2.0);
+            let area = Rect::from_center_size(center, TITLE_SIZE);
+            let text = RichText::new(MAPS[map].title).size(20.0).family(dreamy());
+            let chosen = map == self.selected;
+            let color = if chosen || ui.rect_contains_pointer(area) {
+                CREAM
+            } else {
+                CREAM.gamma_multiply(0.55)
+            };
+            // A separate area keeps the titles from moving the text below.
+            let mut slot = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(area)
+                    .layout(Layout::centered_and_justified(Direction::TopDown)),
+            );
+            let title = Button::new(text.color(color))
+                .frame(false)
+                .min_size(TITLE_SIZE)
+                .wrap_mode(TextWrapMode::Extend);
+            if slot.add(title).clicked() {
+                self.selected = map;
+                ui.ctx().request_repaint();
+            }
+            if chosen {
+                let line = area.shrink2(Vec2::new(12.0, 0.0)).x_range();
+                ui.painter()
+                    .hline(line, area.bottom(), Stroke::new(2.0, PALE));
+            }
+        }
     }
 }
 
@@ -213,7 +275,19 @@ impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let state = lock(&self.state).clone();
         CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
-            paint_background(ui, self.garden.as_ref());
+            paint_background(ui, self.pictures[self.selected].as_ref());
+            match &state {
+                State::Checking | State::Downloading { .. } => {
+                    self.choose_map(ui, &std::array::from_fn::<_, { MAPS.len() }, _>(|map| map));
+                }
+                State::Ready(game) => {
+                    let installed: Vec<_> = (0..MAPS.len())
+                        .filter(|map| start::has_map(&game.folder, MAPS[*map].name))
+                        .collect();
+                    self.choose_map(ui, &installed);
+                }
+                State::Failed(_) | State::Done => {}
+            }
             let version = match &state {
                 State::Ready(game) => Some(&game.version),
                 _ => self.settings.own_version.as_ref(),
@@ -233,7 +307,7 @@ impl eframe::App for Window {
                     State::Checking => {
                         status(ui, "Looking for updates...");
                         ui.add_space(10.0);
-                        ui.add(egui::Spinner::new().color(LAMP));
+                        ui.add(egui::Spinner::new().color(PALE));
                     }
                     State::Downloading { what, done, total } => {
                         let text = match what {
@@ -243,7 +317,7 @@ impl eframe::App for Window {
                         status(ui, text);
                         ui.add_space(10.0);
                         let progress = done as f32 / total.max(1) as f32;
-                        let bar = ProgressBar::new(progress).desired_width(400.0).fill(LAMP);
+                        let bar = ProgressBar::new(progress).desired_width(400.0).fill(PALE);
                         ui.add(bar.desired_height(12.0));
                         ui.add_space(4.0);
                         ui.weak(format!(
@@ -254,7 +328,7 @@ impl eframe::App for Window {
                         ));
                     }
                     State::Ready(game) => {
-                        ui.add_space(20.0);
+                        ui.add_space(8.0);
                         if big_button(ui, PLAY) {
                             self.play(&game.folder);
                             ui.ctx().request_repaint();
@@ -284,8 +358,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picture_is_twice_the_size_of_the_window() {
-        let size = garden().unwrap().resolution();
-        assert_eq!(size.map(|side| side as f32), [SIZE.x * 2.0, SIZE.y * 2.0]);
+    fn pictures_are_twice_the_size_of_the_window() {
+        for map in &MAPS {
+            let size = picture(map).unwrap().resolution();
+            assert_eq!(size.map(|side| side as f32), [SIZE.x * 2.0, SIZE.y * 2.0]);
+        }
+    }
+
+    #[test]
+    fn maps_exist_in_the_game() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../demo/assets");
+        for map in &MAPS {
+            assert!(assets.join(map.name).with_extension("glb").is_file());
+        }
     }
 }

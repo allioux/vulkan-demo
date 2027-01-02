@@ -4,6 +4,7 @@
 
 mod install;
 mod location;
+mod maps;
 mod start;
 mod update;
 mod window;
@@ -51,7 +52,7 @@ fn main() -> Result<()> {
         // The game may still work where the window does not.
         eprintln!("Continuing without a window: {error}");
         match settings.prepare(&|_, _, _| {})? {
-            Next::Play(game) => start::game(&game.folder)?,
+            Next::Play(game) => start::game(&game.folder, maps::MAPS[0].name)?,
             Next::Restart(version) => start::launcher(&settings.launcher, &version)?,
         }
     }

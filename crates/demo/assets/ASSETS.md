@@ -16,9 +16,12 @@ default map.
 
 The sounds are listed in `tools/dream-garden-map/world.py`.
 
-The launcher's background, `crates/launcher/assets/garden.jpg`, is a picture of
-this map rendered by the same tools. Its font, Rakkas, is used under the SIL
-Open Font License in `crates/launcher/assets/rakkas-license.txt`.
+## Launcher
+
+The backgrounds in `crates/launcher/assets` are pictures of the maps:
+`garden.jpg` is rendered by the map's tools, and `station.jpg` is a screenshot
+of the game. The font, Rakkas, is used under the SIL Open Font License in
+`crates/launcher/assets/rakkas-license.txt`.
 
 ## Light
 

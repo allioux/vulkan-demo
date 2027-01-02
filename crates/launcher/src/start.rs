@@ -17,9 +17,22 @@ pub(crate) fn file_name(name: &str) -> String {
     }
 }
 
-pub(crate) fn game(folder: &Path) -> Result<()> {
-    let folder = folder.join("demo");
-    open(&folder.join(file_name("demo")), &[]).wrap_err("Failed to start the game")
+pub(crate) fn game(folder: &Path, map: &str) -> Result<()> {
+    open(&program(folder), &["--map", map]).wrap_err("Failed to start the game")
+}
+
+fn program(folder: &Path) -> PathBuf {
+    folder.join("demo").join(file_name("demo"))
+}
+
+/// Without a connection, the installed game may be older than some maps.
+pub(crate) fn has_map(folder: &Path, map: &str) -> bool {
+    let assets = if cfg!(target_os = "macos") {
+        program(folder).join("Contents/Resources/assets")
+    } else {
+        folder.join("demo/assets")
+    };
+    assets.join(map).with_extension("glb").is_file()
 }
 
 pub(crate) fn launcher(path: &Path, version: &str) -> Result<()> {
