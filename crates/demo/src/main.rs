@@ -532,10 +532,12 @@ impl ApplicationHandler for Application {
         if self.suspended {
             event_loop.set_control_flow(ControlFlow::Wait);
         } else {
-            event_loop.set_control_flow(ControlFlow::Poll);
             if self.redraw_directly {
+                event_loop.set_control_flow(ControlFlow::Poll);
                 self.draw_frame(event_loop);
             } else {
+                // Sleep until the redraw is due.
+                event_loop.set_control_flow(ControlFlow::Wait);
                 self.request_redraw();
             }
         }
