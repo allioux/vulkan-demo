@@ -103,12 +103,12 @@ mod tests {
 
     #[test]
     fn resolves_bundled_names_in_every_form() {
-        let expected = Command::View(assets().join("reactor_painted_lightmapped.glb"));
+        let expected = Command::View(assets().join("space_station.glb"));
         for arguments in [
-            &["--map", "reactor_painted_lightmapped"][..],
-            &["-m", "reactor_painted_lightmapped"],
-            &["--map=reactor_painted_lightmapped"],
-            &["reactor_painted_lightmapped"],
+            &["--map", "space_station"][..],
+            &["-m", "space_station"],
+            &["--map=space_station"],
+            &["space_station"],
         ] {
             assert_eq!(run(arguments).unwrap(), expected);
         }
@@ -127,7 +127,7 @@ mod tests {
             assert!(run(arguments).is_err());
         }
         let error = run(&["--map", "missing"]).unwrap_err().to_string();
-        assert!(error.contains("reactor"), "{error}");
+        assert!(error.contains("space_station"), "{error}");
     }
 
     #[test]

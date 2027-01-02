@@ -51,5 +51,8 @@ blender -b --python tools/dream-garden-map/build.py -- \
   --collision crates/demo/assets/dream_garden.glb
 ```
 
+`--map station-map` builds the space station instead; see
+`tools/station-map/README.md`.
+
 Everything is matte: the bake holds only light that looks the same from
 everywhere. Highlights and reflections are left to the engine.

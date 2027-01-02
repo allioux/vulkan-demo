@@ -1,6 +1,6 @@
 # Builds the game and its launcher. A `v*` tag also publishes them as a release,
 # which every installed launcher then downloads. `launcher` expects these names.
-# The packages leave out the reactor map, to keep the download small.
+# The packages leave out the station maps, to keep the download small.
 name: Packages
 
 on:
@@ -43,7 +43,6 @@ jobs:
           cp target/release/demo dist/demo/demo
           cp packaging/readme.txt dist/demo/
           cp -r crates/demo/assets dist/demo/
-          rm dist/demo/assets/reactor_*.glb
           mkdir -p dist/launcher
           cp target/release/launcher dist/launcher/launcher
           strip dist/demo/demo dist/launcher/launcher
@@ -85,7 +84,6 @@ jobs:
           cp target/x86_64-pc-windows-msvc/release/demo.exe dist/demo/demo.exe
           cp packaging/readme.txt dist/demo/
           cp -r crates/demo/assets dist/demo/
-          rm dist/demo/assets/reactor_*.glb
           cp target/x86_64-pc-windows-msvc/release/launcher.exe launcher-windows.exe
           cd dist && 7z a ../demo-windows.zip demo
       - uses: actions/upload-artifact@v7
@@ -139,7 +137,6 @@ jobs:
           cp target/aarch64-apple-darwin/release/demo "$contents/MacOS/"
           cp packaging/macos/Info.plist "$contents/"
           cp -R crates/demo/assets "$contents/Resources/"
-          rm "$contents/Resources/assets"/reactor_*.glb
           lipo -thin arm64 -output "$contents/Frameworks/libvulkan.1.dylib" \
             target/vulkan/lib/libvulkan.dylib
           cp target/vulkan/sdk/macOS/lib/libvulkan_kosmickrisp.dylib "$contents/Frameworks/"

@@ -1,5 +1,8 @@
 # Reactor map generator
 
+These maps are no longer bundled: `tools/station-map` replaces them, and reuses
+parts of this generator.
+
 Builds the `reactor*.glb` maps. The layout is code: edit
 `layout.py`, preview it, then bake. The scripts need Blender, Python with
 Pillow and NumPy, and the Noto Sans Condensed Black font.
@@ -54,8 +57,8 @@ Rebuild both together, because a test compares their geometry.
 ### Separate lightmaps
 
 `--lightmapped` writes the same geometry with sharp repeating textures and the
-baked light in separate images. The bundled `reactor_painted_lightmapped.glb`
-uses this format. Select it with `--map reactor_painted_lightmapped`.
+baked light in separate images. The bundled maps use this
+format.
 
 ```sh
 blender -b --python tools/reactor-map/build.py -- --style painted \

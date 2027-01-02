@@ -1,4 +1,4 @@
-"""Build, light and bake Dream Garden. See README.md for usage."""
+"""Build, light and bake Dream Garden, or another map. See README.md."""
 
 import argparse
 import json
@@ -14,12 +14,17 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-sys.path.insert(0, str(Path(__file__).parent))
+HERE = Path(__file__).parent
+argv = sys.argv[sys.argv.index("--") + 1:]
+sys.path.insert(0, str(HERE))
+if "--map" in argv:  # Its `world` and `surfaces` replace the garden's.
+    sys.path.insert(0, str(HERE.parent / argv[argv.index("--map") + 1]))
 import world  # noqa: E402
 from shapes import kitlib  # noqa: E402
 from surfaces import GLOWS, SMALL, SURFACES, fitted  # noqa: E402
 
 ap = argparse.ArgumentParser()
+ap.add_argument("--map", help="folder in tools/ that holds another map")
 ap.add_argument("--work", type=Path, required=True)
 ap.add_argument("--textures", type=Path, required=True,
                 help="folder written by textures.py")
@@ -33,29 +38,8 @@ ap.add_argument("--texels", type=float, default=14,
 ap.add_argument("--samples", type=int, default=64)
 ap.add_argument("--exposure", type=float, default=1.7)
 ap.add_argument("--reuse", action="store_true", help="reuse finished passes")
-args = ap.parse_args(sys.argv[sys.argv.index("--") + 1:])
+args = ap.parse_args(argv)
 args.work.mkdir(parents=True, exist_ok=True)
-
-VIEWS = {
-    "spawn": ((0, -5.5, 2.4), (0, 1.5, 1.5)),
-    "garden": ((0, -9, 3.5), (0, 30, 9)),
-    "moon": ((-6, 20, 7), (1, 40, 10)),
-    "sleepy": ((12, 6, 3), (27, 10.5, 5)),
-    "arches": ((45, 3.5, 2.6), (45, 40, 4)),
-    "maze": ((-42, -8, 4), (-60, 20, 1)),
-    "stern": ((-54, 5, 1.5), (-54, 36, 7)),
-    "hall": ((-70, 52, 2), (-45, 80, 3)),
-    "tower": ((3, 71, 2), (-3, 90, 12)),
-    "shaft": ((0, 84, 2), (.5, 85, 40)),
-    "tunnel": ((0, 50, 5.5), (0, 66, 2)),
-    "pool": ((-7.6, -1.5, 1.7), (1.5, 6, .3)),
-    "stairs": ((1.2, 17.5, 1.9), (-2.5, 27, 3)),
-    "canal": ((40.5, 15, 1.7), (47, 25, 1.5)),
-    "pit": ((-58, 2, -1.3), (-48, 12, -1)),
-    "trunk": ((-62, 60, 1.7), (-58.5, 53, 2.6)),
-    "ramp": ((13, 84, 2.5), (-9, 96, 8)),
-    "outside": ((40, -110, 120), (-5, 40, 0)),
-}
 
 
 def log(*a):
@@ -87,8 +71,8 @@ for backend in ("OPTIX", "CUDA", "HIP"):
 sky = bpy.data.worlds.new("night")
 scene.world = sky
 sky.use_nodes = True
-sky.node_tree.nodes["Background"].inputs[0].default_value = (.62, .66, 1, 1)
-sky.node_tree.nodes["Background"].inputs[1].default_value = .08
+sky.node_tree.nodes["Background"].inputs[0].default_value = (*world.NIGHT, 1)
+sky.node_tree.nodes["Background"].inputs[1].default_value = world.NIGHT_POWER
 cy = scene.cycles
 cy.max_bounces = cy.diffuse_bounces = 3
 cy.sample_clamp_indirect = 3
@@ -327,6 +311,10 @@ def split_pages():
     for (isl, g), (index, px) in zip(lit, placed):
         groups[index].append((isl, g, px))
     out = [Page(f"page{i}", m, args.atlas) for i, m in enumerate(groups)]
+    log(len(small), "leaves,", len(lit), "other islands")
+    glows = Page("glow", [(isl, g, None) for isl, g in own])
+    if not small:
+        return out, glows
     size = 512
     while (size // CELL) ** 2 < len(small):
         size *= 2
@@ -334,8 +322,7 @@ def split_pages():
     out.append(Page("leaves", [
         (isl, g, (np.array(isl.src) + (i % row, i // row)) / row)
         for i, (isl, g) in enumerate(small)], size, CELL))
-    log(len(small), "leaves,", len(lit), "other islands")
-    return out, Page("glow", [(isl, g, None) for isl, g in own])
+    return out, glows
 
 
 def soften(size, power):
@@ -353,8 +340,11 @@ for i, (kind, p, size, power, color, d, spread) in enumerate(k.lamps):
     la = bpy.data.lights.new(f"lamp{i}", kind)
     size, power = soften(size, power)
     la.energy, la.color = power, color
-    la.size, la.spread = size, math.radians(spread)
-    la.shape = "DISK"
+    if kind == "AREA":
+        la.size, la.spread = size, math.radians(spread)
+        la.shape = "DISK"
+    else:
+        la.shadow_soft_size = size / 2
     ob = bpy.data.objects.new(la.name, la)
     ob.location = p
     ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
@@ -376,8 +366,8 @@ def preview(names):
     scene.view_settings.view_transform = "Raw"
     scene.render.image_settings.file_format = "OPEN_EXR"
     cy.samples, cy.use_denoising = args.samples, True
-    for name in names or VIEWS:
-        eye, target = map(Vector, VIEWS[name])
+    for name in names or world.VIEWS:
+        eye, target = map(Vector, world.VIEWS[name])
         cam.location = eye
         cam.rotation_euler = (target - eye).to_track_quat("-Z", "Y").to_euler()
         path = args.work / f"view_{name}.exr"
@@ -521,10 +511,71 @@ def restore_thin(clean, raw, members, limit=10):
     return clean
 
 
+def box_sums(a, radius, narrow=10):
+    """Sums over squares of up to 2 * radius + 1 texels, inside the array.
+
+    Narrow strips, such as the unrolled sides of a bar, barely mix across.
+    """
+    reach = radius
+    for axis in (0, 1):
+        n = a.shape[axis]
+        radius = min(reach, 1) if n <= narrow else reach
+        total = np.cumsum(np.insert(a, 0, 0, axis), axis)
+        i = np.arange(n)
+        a = (np.take(total, np.minimum(i + radius + 1, n), axis)
+             - np.take(total, np.maximum(i - radius, 0), axis))
+    return a
+
+
+def smooth_islands(clean, raw, members, limit=96):
+    """Average the noise of each small island by itself.
+
+    The denoiser takes the grain of tightly packed islands for a pattern. Here
+    the area grows as long as noise alone explains how the average changes.
+    """
+    size = len(clean)
+    for isl, _, px in members:
+        x0, y0 = np.floor(px.min(0) * size + 1e-6).astype(int)
+        x1, y1 = np.floor(px.max(0) * size + 1e-6).astype(int) + 1
+        if min(x1 - x0, y1 - y0) > limit:
+            continue
+        a = raw[y0:y1, x0:x1].astype(np.float64)
+        known = (a[..., :1] >= 0).astype(np.float64)
+        if not known.any():
+            continue
+        a = a * known
+
+        def mean(data, radius):
+            n = box_sums(known, radius)
+            return box_sums(data, radius) / np.maximum(n, 1e-9), n
+
+        near, n = mean(a, 1)
+        rough = ((a - near) ** 2).mean(-1, keepdims=True) * known
+        rough *= n / np.maximum(n - 1, 1)
+        noise = np.maximum(mean(rough, 4)[0], 0)  # Variance of one texel.
+        best, n = near, np.maximum(n, 1)
+        trust = np.ones_like(known)
+        for radius in (2, 3, 5, 8, 12, 18, 27):
+            wide, m = mean(a, radius)
+            change = ((wide - best) ** 2).mean(-1, keepdims=True)
+            trust = trust * np.exp(-change / (noise / n * 5 + 1e-10))
+            best = best + (wide - best) * trust
+            n = np.maximum(n + (m - n) * trust, 1)
+            if radius > max(a.shape[:2]):
+                break
+        fill, count = mean(best * known, 3)
+        best = np.where(known > 0, best, np.where(
+            count > .5, fill, best[known[..., 0] > 0].mean(0)))
+        best = np.maximum(best, 0)
+        clean[y0 - 2:y1 + 2, x0 - 2:x1 + 2] = np.pad(
+            best, ((2, 2), (2, 2), (0, 0)), "edge")
+    return clean
+
+
 LIGHT_LIMIT = 5  # Light approaches this value close to a lamp.
 AMBIENT = .02
-CONTRAST = .6  # Below 1, dark areas are lifted and bright ones calmed...
-MIDDLE = .5  # ...around this light, which stays the same.
+CONTRAST = world.CONTRAST  # Below 1, dark areas are lifted, bright ones calmed
+MIDDLE = .5  # around this light, which stays the same.
 LIGHT_SCALE = (LIGHT_LIMIT + WATER_GLOW) * args.exposure + AMBIENT
 
 
@@ -544,7 +595,9 @@ def finish_light(page):
             lm = np.repeat(np.repeat(lm, c, 0), c, 1)
         else:
             full = np.maximum(extend(raw, 4), 0)
-            lm = restore_thin(denoise(full), raw, page.members)
+            fix = (smooth_islands if hasattr(world, "LIGHT_GROUPS")
+                   else restore_thin)
+            lm = fix(denoise(full), raw, page.members)
         np.save(cache, lm.astype(np.float16))
     lm = lm / (1 + lm.max(-1, keepdims=True) / LIGHT_LIMIT)
     lm *= (np.maximum(lm.max(-1, keepdims=True), 1e-4) / MIDDLE) ** (CONTRAST - 1)
@@ -725,6 +778,17 @@ def planet_ring(centre, radius, seg=64):
     return np.concatenate(p), t, tri
 
 
+def garden_backdrop(backdrop):
+    backdrop("sky", star_sky(), sphere(np.array((0, 30, 0)), 700, 48, True))
+    for i, (c, r, dark, light, bands, ring) in enumerate(PLANETS):
+        p, t, tri = sphere(np.array(c), r, 64, False)
+        if ring:
+            p2, t2, tri2 = planet_ring(c, r)
+            tri = np.concatenate([tri, tri2 + len(p)])
+            p, t = np.concatenate([p, p2]), np.concatenate([t, t2])
+        backdrop(f"planet{i}", planet(dark, light, bands, seed=i), (p, t, tri))
+
+
 # -- export ----------------------------------------------------------------
 class Glb:
     def __init__(self):
@@ -775,7 +839,7 @@ class Glb:
                               "source": len(g["images"]) - 1})
         return len(g["textures"]) - 1
 
-    def material(self, name, texture=None, factor=None, lightmap=None):
+    def material(self, name, texture=None, factor=None, lightmap=None, scale=1):
         pbr = {"metallicFactor": 0}
         if texture is not None:
             pbr["baseColorTexture"] = {"index": texture}
@@ -786,7 +850,7 @@ class Glb:
         if lightmap is not None:
             m["extras"] = {"lightmap": {
                 "version": 1, "texture": lightmap, "texCoord": 1,
-                "scale": LIGHT_SCALE, "encoding": "srgb8-scaled-linear"}}
+                "scale": scale, "encoding": "srgb8-scaled-linear"}}
         self.g["materials"].append(m)
         return len(self.g["materials"]) - 1
 
@@ -844,16 +908,79 @@ def part(page, slot):
     return used, new[page.tri[page.slots == slot]]
 
 
+class Sheet:
+    """Islands of similar brightness, gathered from several pages."""
+
+    cell = 0
+
+    def __init__(self, name, height, items, scale):
+        self.name, self.scale = name, scale
+        self.light = np.zeros((height, args.atlas, 3), np.float32)
+        co, uv, tile, verts, tri, slots, names, o = [], [], [], [], [], [], {}, 0
+        for (page, lm, v, t, x0, y0, w, h), (x, y) in items:
+            self.light[y:y + h, x:x + w] = lm[y0:y0 + h, x0:x0 + w]
+            slot = names.setdefault(page.names[page.verts[v.start]], len(names))
+            co.append(page.co[v])
+            tile.append(page.tile[v])
+            uv.append((page.uv[v] * page.size + (x - x0, y - y0))
+                      / (args.atlas, height))
+            tri.append(page.tri[t] - v.start + o)
+            verts.append(np.full(v.stop - v.start, slot))
+            slots.append(np.full(t.stop - t.start, slot))
+            o += v.stop - v.start
+        self.co, self.uv, self.tile, self.verts, self.tri, self.slots = (
+            np.concatenate(a) for a in (co, uv, tile, verts, tri, slots))
+        self.names = list(names)
+
+
+def sort_by_light(lit, limits, pad=2):
+    """Give dark islands their own sheets, whose 8 bits cover less light."""
+    groups = [[] for _ in range(len(limits) + 1)]
+    for page, lm in lit:
+        v = t = 0
+        for isl, _, px in page.members:
+            x0, y0 = np.floor(px.min(0) * page.size + 1e-6).astype(int) - pad
+            x1, y1 = np.floor(px.max(0) * page.size + 1e-6).astype(int) + pad + 1
+            nv, nt = v + len(isl.co), t + sum(len(p) - 2 for p in isl.polys)
+            peak = lm[y0:y1, x0:x1].max()
+            groups[int(np.searchsorted(limits, peak))].append(
+                (page, lm, slice(v, nv), slice(t, nt), x0, y0, x1 - x0, y1 - y0))
+            v, t = nv, nt
+    out = []
+    for g, group in enumerate(groups):
+        group.sort(key=lambda a: (-a[7], -a[6]))
+        sheets, x, y, row = [[]], 0, 0, 0
+        for a in group:
+            if x + a[6] > args.atlas:
+                x, y, row = 0, y + row, 0
+            if y + a[7] > args.atlas:
+                sheets.append([])
+                x = y = row = 0
+            sheets[-1].append((a, (x, y)))
+            x, row = x + a[6], max(row, a[7])
+        for i, items in enumerate(sheets):
+            if items:
+                used = max(y + a[7] for a, (_, y) in items)
+                sheet = Sheet(f"light{g}_{i}", 1 << int(used - 1).bit_length(),
+                              items, 0)
+                sheet.scale = float(sheet.light.max()) * 1.001
+                out.append((sheet, sheet.light))
+    return out
+
+
 def export(path):
     glb = Glb()
     rng = np.random.default_rng(1)
     base = {}
-    for page in pages:
-        lm = finish_light(page)
-        assert lm.max() < LIGHT_SCALE, lm.max()
+    lit = [(page, finish_light(page)) for page in pages]
+    if hasattr(world, "LIGHT_GROUPS"):
+        lit = sort_by_light(lit, world.LIGHT_GROUPS)
+    for page, lm in lit:
+        scale = getattr(page, "scale", LIGHT_SCALE)
+        assert lm.max() < scale, lm.max()
         # Noise hides banding, except on leaves, which hold one colour each.
         dither = .5 if page.cell else rng.random(lm.shape[:2])[..., None]
-        light = glb.texture(png(to_bytes(srgb(lm / LIGHT_SCALE), dither)),
+        light = glb.texture(png(to_bytes(srgb(lm / scale), dither)),
                             f"light_{page.name}", 0)
         uv = page.uv
         if page.cell:
@@ -869,12 +996,15 @@ def export(path):
             used, tri = part(page, slot)
             glb.mesh(f"{name}.{page.name}",
                      glb.material(f"{name}.{page.name}", base[name],
-                                  lightmap=light),
+                                  lightmap=light, scale=scale),
                      page.co[used], page.tile[used], tri, uv[used])
         log("finished", page.name, f"light up to {lm.max():.2f}")
     for slot, name in enumerate(glow.names):
         color, power, shape = GLOWS[name]
-        if shape:
+        if shape and shape.endswith(".jpg"):  # A picture, such as a screen.
+            mat = glb.material(name, glb.texture(
+                (args.textures / shape).read_bytes(), name, 2))
+        elif shape:
             image = glow_color(np.array(color) * glow_image(shape)[..., None],
                                power)
             mat = glb.material(name, glb.texture(
@@ -888,14 +1018,13 @@ def export(path):
         glb.mesh(name, glb.material(name, glb.texture(
             jpeg(image, name), name, 0)), *shape)
 
-    backdrop("sky", star_sky(), sphere(np.array((0, 30, 0)), 700, 48, True))
-    for i, (c, r, dark, light, bands, ring) in enumerate(PLANETS):
-        p, t, tri = sphere(np.array(c), r, 64, False)
-        if ring:
-            p2, t2, tri2 = planet_ring(c, r)
-            tri = np.concatenate([tri, tri2 + len(p)])
-            p, t = np.concatenate([p, p2]), np.concatenate([t, t2])
-        backdrop(f"planet{i}", planet(dark, light, bands, seed=i), (p, t, tri))
+    if hasattr(world, "BACKDROP"):
+        for name, centre, radius, inward in world.BACKDROP:
+            glb.mesh(name, glb.material(name, glb.texture(
+                (args.textures / f"{name}.jpg").read_bytes(), name, 0)),
+                *sphere(np.array(centre), radius, 64, inward))
+    else:
+        garden_backdrop(backdrop)
     glb.write(path)
 
 

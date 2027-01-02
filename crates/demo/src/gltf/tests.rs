@@ -230,17 +230,17 @@ fn load_without_images(name: &str) -> MapData {
 }
 
 #[test]
-fn loads_reactor_map() {
-    let map = load_without_images("reactor_painted_lightmapped.glb");
-    assert!(!map.meshes.is_empty());
+fn loads_space_station_map() {
+    assert_has_light_sound_and_collisions("space_station.glb");
+    let map = load_without_images("space_station.glb");
     let reactor = map.sounds.iter().find(|sound| sound.name == "reactor");
     let reactor = reactor.expect("the map places the reactor sound");
     assert_eq!(reactor.position, [0.0, 17.0, 4.0]);
     assert_eq!(reactor.range, Some((4.0, 40.0)));
 
-    assert!(map.materials.iter().any(|m| m.lightmap.is_some()));
     let mut repeating_count = 0;
-    let mut clamped_count = 0;
+    let mut whole_count = 0;
+    let mut capped_count = 0;
     for material in &map.materials {
         if material.base_color_texture == 0 {
             continue;
@@ -250,8 +250,14 @@ fn loads_reactor_map() {
         assert!(map.textures[material.base_color_texture].generate_mipmaps);
         match material.sampler.address_mode {
             AddressMode::ClampToEdge => {
-                clamped_count += 1;
-                assert_eq!(material.sampler.max_mip_level, Some(1));
+                match material.sampler.max_mip_level {
+                    // A picture of its own, such as a sign, has no neighbours to blend with.
+                    None => whole_count += 1,
+                    level => {
+                        capped_count += 1;
+                        assert_eq!(level, Some(1));
+                    }
+                }
             }
             AddressMode::Repeat => {
                 repeating_count += 1;
@@ -260,12 +266,17 @@ fn loads_reactor_map() {
         }
     }
     assert!(repeating_count > 0);
-    assert!(clamped_count > 0);
+    assert!(whole_count > 0);
+    assert!(capped_count > 0);
 }
 
 #[test]
 fn loads_dream_garden_map() {
-    let map = load_without_images("dream_garden.glb");
+    assert_has_light_sound_and_collisions("dream_garden.glb");
+}
+
+fn assert_has_light_sound_and_collisions(name: &str) {
+    let map = load_without_images(name);
     assert!(!map.meshes.is_empty());
     assert!(!map.collision.is_empty());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");

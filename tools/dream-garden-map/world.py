@@ -769,6 +769,31 @@ class World(Shapes):
                    for i in range(n)], mat, .5)
 
 
+# Light of the sky, and how much the contrast of the lamps is kept.
+NIGHT, NIGHT_POWER, CONTRAST = (.62, .66, 1), .08, .6
+
+# Camera and target of each preview.
+VIEWS = {
+    "spawn": ((0, -5.5, 2.4), (0, 1.5, 1.5)),
+    "garden": ((0, -9, 3.5), (0, 30, 9)),
+    "moon": ((-6, 20, 7), (1, 40, 10)),
+    "sleepy": ((12, 6, 3), (27, 10.5, 5)),
+    "arches": ((45, 3.5, 2.6), (45, 40, 4)),
+    "maze": ((-42, -8, 4), (-60, 20, 1)),
+    "stern": ((-54, 5, 1.5), (-54, 36, 7)),
+    "hall": ((-70, 52, 2), (-45, 80, 3)),
+    "tower": ((3, 71, 2), (-3, 90, 12)),
+    "shaft": ((0, 84, 2), (.5, 85, 40)),
+    "tunnel": ((0, 50, 5.5), (0, 66, 2)),
+    "pool": ((-7.6, -1.5, 1.7), (1.5, 6, .3)),
+    "stairs": ((1.2, 17.5, 1.9), (-2.5, 27, 3)),
+    "canal": ((40.5, 15, 1.7), (47, 25, 1.5)),
+    "pit": ((-58, 2, -1.3), (-48, 12, -1)),
+    "trunk": ((-62, 60, 1.7), (-58.5, 53, 2.6)),
+    "ramp": ((13, 84, 2.5), (-9, 96, 8)),
+    "outside": ((40, -110, 120), (-5, 40, 0)),
+}
+
 # Sound, position, and the distances at which it is loudest and silent.
 SOUNDS = [
     ("night", None, None),
